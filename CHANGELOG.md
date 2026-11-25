@@ -11,7 +11,7 @@
   ladder needs it from the first); one when `decimals()` fails and the direct route touches no other
   token. The bound stays at most 4.
 
-### findToken: review fixes of the on-chain index and the third-party sources
+### CodeRabbit review fixes: findToken (on-chain index, third-party sources) and crossChainAverage
 
 - `Discovery.target.confirmationsKnown` (new, optional): `indexStatus` now reports the confirmation
   count the stored run was configured with, as that run reported it, instead of 0. A snapshot
@@ -40,6 +40,10 @@
   the 0.1% floor only (`maxCandidates` still applies).
 - Third-party sources: a 429/5xx answer that is retried has its body cancelled (`resilientFetch`, so
   registry reads get it too), as a final non-OK answer and a body past its deadline already were.
+- `crossChainAverage`: with `remoteVersions: true`, the second size is measured only on the Quoter
+  of the first. `usdValue` and each chain reading now name the `quoter` they used; a registry
+  refresh that moves the Quoter under the same version string leaves the depth `not_measured`,
+  with the reason, instead of mixing two deployments.
 
 ## 1.9.0 — Phoenix Check: execution cross-check
 
