@@ -81,7 +81,23 @@ export interface QuoteChecks {
   ironFloor: { enforcedOnChain: true; armed: boolean; ironFloor: bigint; effectiveMinOut: bigint; note: string };
   routeShape: { consistent: boolean; hops: number; legs: number; note: string };
   crossCheck: { basis: string; reproducible: true; note: string };
+  /** The fast preview against the Quoter's dry-run of the same request (previewPlanExact),
+   *  both read on your RPC. "not established" when it was not read (quoteBatch, or a read error); absent with executionCheck: false. */
+  execution?: ExecutionCheck;
   disclaimer: string;
+}
+
+export interface ExecutionCheck {
+  established: boolean;
+  verdict: Verdict | 'not established';
+  previewNetOut?: bigint;
+  /** The dry-run net of the protocol fee; the quote and the minimum use it when established. */
+  exactNetOut?: bigint;
+  /** (preview − dry-run) / dry-run, in bps: positive when the preview promises more. */
+  gapBps?: number;
+  toleranceBps: number;
+  samePath?: boolean;
+  note: string;
 }
 
 export interface QuoteRequest {
@@ -119,6 +135,8 @@ export interface Quote {
   nativeOut: boolean;
   /** Net output after the protocol fee and safety buffer (= preview.netOut). */
   amountOut: bigint;
+  /** 'exact' when amountOut is the Quoter's dry-run net of the fee (checks.execution), else 'preview'. */
+  amountOutBasis: 'exact' | 'preview';
   preview: Preview;
   route: Route;
   fallbackRoute?: Route;

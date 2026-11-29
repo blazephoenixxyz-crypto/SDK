@@ -311,6 +311,8 @@ interface MockOpts {
   settlesFor?: Address;                      // the Router's swap settles only for this eth_call `from`; any other caller (or none) gets RouterE(5)
   exactFor?: (amountIn: bigint) => bigint;   // what previewPlanExact answers (default outFor − 5)
   exactPool?: Address;                       // previewPlanExact prices a different pool
+  exactRevert?: Hex;                         // previewPlanExact reverts with this data (no fill)
+  exactDown?: boolean;                       // previewPlanExact fails without revert data (node error)
   // previewPlan per pair: the netOut (and optionally the hops) the Quoter answers, or its revert data
   // previewPlan per pair: `at` is the block it runs in (height, and gen = reorgs at that height)
   usd?: (tIn: Address, tOut: Address, amountIn: bigint, at: MockBlock) => { netOut: bigint; hops?: Hop[]; impactBps?: bigint } | { revert: Hex };
@@ -447,8 +449,12 @@ function mockProvider(o: MockOpts = {}) {
             return encodeFunctionResult({ abi: QUOTER_ABI, functionName: 'batchQuote', result: pvs as never });
           }
           case 'previewPlanExact': {
+            if (o.exactRevert) throw Object.assign(new Error('execution reverted'), { code: 3, data: o.exactRevert });
+            if (o.exactDown) throw Object.assign(new Error('header not found'), { code: -32000 });
             const [tIn, tOut, amt] = d.args as [Address, Address, bigint];
-            const ex = o.exactFor ? o.exactFor(amt) : outFor(amt) - 5n;
+            // Default: 5 wei under the preview's gross; 2.x answers it net of the 28 bps fee (rounded up), 1.x gross.
+            const g = outFor(amt) - 5n;
+            const ex = o.exactFor ? o.exactFor(amt) : o.version?.startsWith('2') ? g - (g * 28n + 9_999n) / 10_000n : g;
             const r = mkRoute(tIn, tOut, amt, ex);
             if (o.exactPool) r.hops[0]!.legs[0]!.pool = o.exactPool;
             return encodeFunctionResult({ abi: QUOTER_ABI, functionName: 'previewPlanExact', result: [r, ex] as never });
@@ -556,6 +562,44 @@ console.log('errors');
   eq('SolverE(5) = no route', s?.reason.startsWith('no route'), true);
 }
 
+// ── execution check: the preview against the Quoter's dry-run (1.x, mock node) ─
+// Preview: gross 3e9, net 3e9 - ceil(3e9*28/1e4) = 2_991_600_000. Literals computed by hand.
+console.log('client · execution check');
+{
+  const mk = (x: Partial<MockOpts>) => new BlazePhoenix({ rpc: { base: mockProvider(x).provider }, registry: { mode: 'embedded' }, cacheTtlMs: 0 });
+  const REQ = { chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 10n ** 18n } as const;
+  const SW = { ...REQ, recipient: ME, deadline: 2_000_000_000n } as const;
+  // Thin concentrated venue: the dry-run pays 1.8x the preview gross (5.4e9), net 5_384_880_000; gap -4444 bps.
+  const thin = (a: bigint) => (a * 3_000n / 10n ** 12n) * 18n / 10n;
+  const qa = await mk({ exactFor: thin }).quote(REQ);
+  eq('xc: preview far under the dry-run → caution, gap -4444 bps', [qa.checks.execution?.verdict, qa.checks.execution?.gapBps, qa.checks.verdict], ['caution', -4444, 'caution']);
+  eq('xc: the quote is the dry-run net, basis exact', [qa.amountOut, qa.amountOutBasis], [5_384_880_000n, 'exact']);
+  const pa = await mk({ exactFor: thin }).buildSwap(SW);
+  eq('xc: default buildSwap signs the dry-run net less 50 bps', [pa.minOut, decodeSwapExactIn(pa.tx.data).userMinOut], [5_357_955_600n, 5_357_955_600n]);
+  // The dry-run reverts (no fill) while the preview executes → danger; no swap is built.
+  const RV = encodeErrorResult({ abi: QUOTER_ABI, errorName: 'SolverE', args: [5] });
+  const qr = await mk({ exactRevert: RV }).quote(REQ);
+  eq('xc: dry-run reverts → danger, quote stays the preview', [qr.checks.execution?.verdict, qr.checks.verdict, qr.amountOut, qr.amountOutBasis], ['danger', 'danger', 2_991_600_000n, 'preview']);
+  await throwsCode('xc: dry-run reverts → buildSwap refused', () => mk({ exactRevert: RV }).buildSwap(SW), 'execution_mismatch');
+  // The preview promises far more than the dry-run (0.7x gross = 2.1e9, net 2_094_120_000; gap +4285) → danger.
+  const over = (a: bigint) => (a * 3_000n / 10n ** 12n) * 7n / 10n;
+  const qo = await mk({ exactFor: over }).quote(REQ);
+  eq('xc: preview above the dry-run past the hard line → danger', [qo.checks.execution?.verdict, qo.checks.execution?.gapBps, qo.checks.verdict], ['danger', 4285, 'danger']);
+  await throwsCode('xc: preview far above the dry-run → buildSwap refused', () => mk({ exactFor: over }).buildSwap(SW), 'execution_mismatch');
+  // A gap inside the caller's slippage is ok (default mock: 5 wei under the gross).
+  const qk = await mk({}).quote(REQ);
+  eq('xc: agreement within slippage → ok, verdict untouched', [qk.checks.execution?.verdict, qk.checks.verdict], ['ok', 'ok']);
+  // Another path: flagged, but neither the quote nor the minimum take it.
+  const qp = await mk({ exactFor: thin, exactPool: EVIL }).quote(REQ);
+  eq('xc: dry-run on another path → caution, samePath false, quote stays the preview',
+    [qp.checks.execution?.verdict, qp.checks.execution?.samePath, qp.amountOut, qp.amountOutBasis], ['caution', false, 2_991_600_000n, 'preview']);
+  eq('xc: dry-run on another path → minimum from the preview (2_991_600_000 less 50 bps)', (await mk({ exactFor: thin, exactPool: EVIL }).buildSwap(SW)).minOut, 2_976_642_000n);
+  // The node fails the dry-run without revert data → not established, nothing invented.
+  const qd = await mk({ exactDown: true }).quote(REQ);
+  eq('xc: dry-run unreadable → not established, preview kept', [qd.checks.execution?.established, qd.checks.execution?.verdict, qd.amountOut, qd.checks.verdict], [false, 'not established', 2_991_600_000n, 'ok']);
+  eq('xc: dry-run unreadable → buildSwap minimum from the preview', (await mk({ exactDown: true }).buildSwap(SW)).minOut, 2_976_642_000n);
+}
+
 // ── client on a 1.x deployment (mock node) ───────────────────────────────────
 console.log('client · 1.x');
 {
@@ -564,7 +608,9 @@ console.log('client · 1.x');
   const q = await blaze.quote({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amount: '1' });
   eq('quote: 1.0.0 on Base', [q.version, q.quoter, q.deploymentSource], ['1.0.0', V1.quoter, 'embedded']);
   eq('quote: human amount → base units via decimals on YOUR node', q.amountIn, 10n ** 18n);
-  eq('quote: amountOut = netOut', q.amountOut, q.preview.netOut);
+  // The mock's dry-run answers outFor − 5 gross, on the preview's path: its net governs the quote.
+  eq('quote: amountOut = the dry-run net (same path)', q.amountOut, 2_991_599_995n);
+  check('quote: execution established and ok, basis exact', q.checks.execution?.verdict === 'ok' && q.amountOutBasis === 'exact');
   eq('quote: checks ok', q.checks.verdict, 'ok');
   check('quote: node asked for its chain id first', calls[0]?.method === 'eth_chainId');
 
@@ -722,7 +768,7 @@ console.log('client · 2.x');
   const blaze = new BlazePhoenix({ rpc: { base: provider }, contracts: override, registry: { mode: 'embedded' } });
   const plan = await blaze.buildSwap({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 10n ** 18n, recipient: ME, deadline: 2_000_000_000n, slippageBps: 30 });
   eq('2.x buildSwap: the Quoter encoded it (previewAndEncode), SDK verified', [plan.encodedBy, plan.entry, plan.tx.to], ['quoter', 'swapExactIn', R]);
-  check('2.x buildSwap: ONE Quoter eth_call', calls.filter((c) => c.fn?.startsWith('preview')).length === 1 && calls.some((c) => c.fn === 'previewAndEncode'));
+  check('2.x buildSwap: one previewAndEncode + its dry-run', calls.filter((c) => c.fn?.startsWith('preview')).length === 2 && calls.some((c) => c.fn === 'previewAndEncode') && calls.some((c) => c.fn === 'previewPlanExact'));
   eq('2.x buildSwap: minimum tightened to 30 bps', decodeSwapExactIn(plan.tx.data).userMinOut, minOutFor(plan.quote.amountOut, 30, plan.quote.preview.effectiveMinOut));
   check('2.x buildSwap: approval named without `from` (unchecked)', plan.approval !== null && plan.approval.current === undefined);
 
@@ -755,7 +801,14 @@ console.log('client · 2.x');
 
   // exact: true — the minimum comes from previewPlanExact (a concentrated route the
   // preview under-promises by 30 %), never below the default minimum.
-  check('default buildSwap never calls previewPlanExact', !calls.some((c) => c.fn === 'previewPlanExact'));
+  check('default buildSwap reads previewPlanExact (the execution check)', calls.some((c) => c.fn === 'previewPlanExact'));
+  {
+    const m = mockProvider({ quoter: Q, router: R, version: '2.0.0' });
+    const off = new BlazePhoenix({ rpc: { base: m.provider }, contracts: override, registry: { mode: 'embedded' }, executionCheck: false });
+    const pq = await off.buildSwap({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 10n ** 18n, recipient: ME });
+    check('executionCheck: false → never calls previewPlanExact, no execution field, preview basis',
+      !m.calls.some((c) => c.fn === 'previewPlanExact') && pq.quote.checks.execution === undefined && pq.quote.amountOutBasis === 'preview');
+  }
   const deep = (a: bigint) => (a * 3_000n / 10n ** 12n) * 13n / 10n;   // exact = preview gross × 1.3
   const mkExact = (x: Partial<MockOpts> = {}) => {
     const m = mockProvider({ quoter: Q, router: R, version: '2.0.0', exactFor: deep, ...x });
@@ -765,7 +818,7 @@ console.log('client · 2.x');
   const ep = await x1.b.buildSwap({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 10n ** 18n, recipient: ME, exact: true });
   eq('exact: minOut = exactOut − 50 bps margin − 50 bps slippage, in the Quoter-encoded swapExactIn',
     [decodeSwapExactIn(ep.tx.data).userMinOut, ep.minOut, ep.exactOut, ep.encodedBy], [minOutFor(minOutFor(3_900_000_000n, 50, 0n), 50, 0n), minOutFor(minOutFor(3_900_000_000n, 50, 0n), 50, 0n), 3_900_000_000n, 'quoter']);
-  check('exact: tighter than the default minimum', ep.minOut > minOutFor(ep.quote.amountOut, 50, ep.quote.preview.effectiveMinOut));
+  check('exact: tighter than the default minimum', ep.minOut > minOutFor(ep.quote.preview.netOut, 50, ep.quote.preview.effectiveMinOut));
   check('exact: one previewPlanExact read', x1.calls.filter((c) => c.fn === 'previewPlanExact').length === 1);
   eq('exact: the encode and the exact read pinned to one block',
     x1.calls.filter((c) => c.fn === 'previewAndEncode' || c.fn === 'previewPlanExact').map((c) => c.block), ['0x100', '0x100']);
@@ -773,10 +826,10 @@ console.log('client · 2.x');
   eq('exact: 50 bps of margin off the exact quote, then the slippage (10 bps)', ep10.minOut, minOutFor(minOutFor(3_900_000_000n, 50, 0n), 10, 0n));
   const low = await mkExact({ exactFor: (a: bigint) => (a * 3_000n / 10n ** 12n) * 9n / 10n }).b
     .buildSwap({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 10n ** 18n, recipient: ME, exact: true });
-  eq('exact: never below the default minimum', low.minOut, minOutFor(low.quote.amountOut, 50, low.quote.preview.effectiveMinOut));
+  eq('exact: never below the default minimum', low.minOut, minOutFor(low.quote.preview.netOut, 50, low.quote.preview.effectiveMinOut));
   const lowN = await mkExact({ exactFor: (a: bigint) => (a * 3_000n / 10n ** 12n) * 9n / 10n }).b
     .buildSwap({ chain: 'base', tokenIn: 'ETH', tokenOut: 'USDC', amountIn: 10n ** 17n, recipient: ME, exact: true });
-  eq('exact + native: never below the default minimum either', lowN.minOut, minOutFor(lowN.quote.amountOut, 50, lowN.quote.preview.effectiveMinOut));
+  eq('exact + native: never below the default minimum either', lowN.minOut, minOutFor(lowN.quote.preview.netOut, 50, lowN.quote.preview.effectiveMinOut));
   await throwsCode('exact: an exact quote of a different route is refused',
     () => mkExact({ exactPool: EVIL }).b.buildSwap({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 10n ** 18n, recipient: ME, exact: true }), 'calldata_mismatch');
   const eb = await mkExact().b.buildSwap({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 10n ** 18n, recipient: ME, mode: 'best', exact: true });
