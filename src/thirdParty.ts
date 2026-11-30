@@ -14,7 +14,7 @@
  * - No module state: no cache, so a failure is never remembered.
  */
 
-export const THIRD_PARTY_LABEL = 'Third-party service';
+export const THIRD_PARTY_LABEL = 'Third-party data source';
 export const THIRD_PARTY_NOTE =
   'Third-party services are run by their own teams, not by BlazePhoenix. BlazePhoenix is not responsible for their data, availability or results.';
 

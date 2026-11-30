@@ -3,7 +3,7 @@
  "generated": "2026-11-30",
  "note": "Golden parity fixture for the optional third-party signals. Byte-identical in every repo; do not edit in one repo only.",
  "common": {
-  "label": "Third-party service",
+  "label": "Third-party data source",
   "note": "Third-party services are run by their own teams, not by BlazePhoenix. BlazePhoenix is not responsible for their data, availability or results.",
   "providers": {
    "stockguard": {

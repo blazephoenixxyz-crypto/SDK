@@ -2502,7 +2502,7 @@ console.log('thirdParty');
   const tp = await import('../src/thirdParty.js');
   const raw = readFileSync('test/fixtures/thirdparty-golden.json');
   eq('tp golden fixture sha256 (byte-identical in every repo)', createHash('sha256').update(raw).digest('hex'),
-    '3180b665f2ad25cfc6869d78531c5e9a9a260d22e46625cd2137b377bf13d0c3');
+    'fdb2b82d3aa5f61f15179a7c4239d0dd89216dcf49eeb70e092e7008c6ef3d39');
   const golden = JSON.parse(raw.toString('utf8'));
   eq('tp golden case counts', [golden.stockguard.cases.length, golden.proofofstock.cases.length], [16, 12]);
   eq('tp golden label and note', [tp.THIRD_PARTY_LABEL, tp.THIRD_PARTY_NOTE], [golden.common.label, golden.common.note]);
