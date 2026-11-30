@@ -1517,6 +1517,56 @@ console.log('misc');
   const slow = () => new Promise<number>((r) => { calls++; setTimeout(() => r(7), 10); });
   const [a, b] = await Promise.all([singleflight('k', slow), singleflight('k', slow)]);
   check('singleflight shares one execution', a === 7 && b === 7 && calls === 1);
+  // Redirects: the registry and the third-party token sources are read through resilientFetch; a 3xx must not
+  // move the read to a host that was not asked (the RPC transport already sets redirect: 'error', rpc.ts).
+  // Red on ecb4d07 (fetch followed every redirect). Mutant: drop `redirect: 'error'` from the init in resilientFetch.
+  {
+    const { createServer } = await import('node:http');
+    const listen = (h: Parameters<typeof createServer>[1]) => new Promise<{ url: string; close: () => void }>((ok) => {
+      const srv = createServer(h).listen(0, '127.0.0.1', () => {
+        const a = srv.address() as { port: number };
+        ok({ url: `http://127.0.0.1:${a.port}`, close: () => { srv.closeAllConnections(); srv.close(); } });
+      });
+    });
+    let landed = 0;
+    const target = await listen((_q, r) => { landed++; r.writeHead(200, { 'content-type': 'application/json' }); r.end('{}'); });
+    for (const status of [301, 302, 303, 307, 308]) {
+      for (const method of ['GET', 'POST']) {
+        const hop = await listen((_q, r) => { r.writeHead(status, { location: `${target.url}/elsewhere` }); r.end(); });
+        let out = 'no answer';
+        try { out = `followed to ${(await resilientFetch(fetch, `${hop.url}/api`, { method, body: method === 'POST' ? '{}' : undefined }, { retries: 0, timeoutMs: 2_000 })).status}`; }
+        catch { out = 'refused'; }
+        check(`resilientFetch: a ${status} on ${method} is refused, not followed`, out === 'refused' && landed === 0, `${out}, ${landed} request(s) reached the other host`);
+        hop.close();
+      }
+    }
+    let direct = 0;
+    try { direct = (await resilientFetch(fetch, `${target.url}/api`, undefined, { retries: 0, timeoutMs: 2_000 })).status; } catch { /* counted below */ }
+    check('resilientFetch: a 200 from the asked host still reads (control)', direct === 200 && landed === 1, `${direct}, ${landed}`);
+    target.close();
+    // Every caller and every attempt carries it; a caller's own redirect choice is kept (the init is theirs).
+    const seen: [string, RequestRedirect | undefined][] = [];
+    const spyOf = (who: string, first = 200) => {
+      let k = 0;
+      return (async (_u: string, init?: RequestInit) => {
+        seen.push([who, init?.redirect]);
+        return new Response('{}', { status: k++ === 0 ? first : 200, headers: { 'retry-after': '0' } });
+      }) as unknown as typeof fetch;
+    };
+    __resetResilience();
+    await new Registry({ mode: 'auto', url: 'https://registry-mirror.example/api/deployments', fetchFn: spyOf('registry'), timeoutMs: 500, onWarning: () => {} }).ready();
+    await fromCoinGecko(spyOf('coingecko'), 'USDC', 8453);
+    const { fromDexscreener } = await import('../src/find/sources.js');
+    await fromDexscreener(spyOf('dexscreener'), 'USDC', 8453);
+    await resilientFetch(spyOf('retry after a 502', 502), 'https://x.test', undefined, { retries: 2, backoffMs: 1 });
+    const who = [...new Set(seen.map(([w]) => w))];
+    eq('every resilientFetch caller asked for redirect: error', who, ['registry', 'coingecko', 'dexscreener', 'retry after a 502']);
+    eq('... on every attempt', seen.filter(([, r]) => r !== 'error'), []);
+    eq('... and the retry made two attempts', seen.filter(([w]) => w === 'retry after a 502').length, 2);
+    seen.length = 0;
+    await resilientFetch(spyOf('caller'), 'https://x.test', { redirect: 'follow' }, { retries: 0 });
+    eq('a caller that passes its own redirect keeps it (control)', seen, [['caller', 'follow']]);
+  }
   eq('deep link', deepLink({ chain: 'base', tokenIn: 'ETH', tokenOut: 'BZPX', amount: '0.5' }), 'https://blazephoenix.xyz/?tab=swap&chain=8453&in=ETH&out=BZPX&amt=0.5');
 }
 

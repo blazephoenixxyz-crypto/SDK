@@ -82,7 +82,8 @@ export async function resilientFetch(
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
-      res = await fetchFn(url, { ...init, signal: ctrl.signal });
+      // A 3xx must not move the read to a host that was not asked; a caller's own `redirect` is kept.
+      res = await fetchFn(url, { redirect: 'error', ...init, signal: ctrl.signal });
       if (!isTransient(res)) return res;
       if (attempt === retries) return res;
     } catch (e) {
