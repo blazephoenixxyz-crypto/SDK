@@ -1670,8 +1670,14 @@ for (const leak of LEAKS) {
     await throwsCode(`buildSwap(exact ${JSON.stringify(exact)}) → bad_request`,
       () => blaze.buildSwap({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 1n, recipient: EVIL, exact: exact as never }), 'bad_request');
   }
-  // null means "not set", as for amountIn and amount (control).
-  check('buildSwap(exact null) builds like an absent exact (control)', !!(await blaze.buildSwap({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 1n, recipient: EVIL, exact: null as never })));
+  // null means "not set", as for amountIn and amount (control). A throw is counted as a failure, so the rest of the suite still runs.
+  // Red on ee9e99d with the mutant `req?.exact != null` → `req?.exact !== undefined` in buildSwap.
+  {
+    let built: unknown, why = '';
+    try { built = await blaze.buildSwap({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 1n, recipient: EVIL, exact: null as never }); }
+    catch (e) { why = `threw ${e instanceof BlazeError ? `BlazeError ${e.code}` : (e as Error)?.name}: ${String((e as Error)?.message).slice(0, 120)}`; }
+    check('buildSwap(exact null) builds like an absent exact (control)', !!built, why);
+  }
   // 7092 — a JS number above 2^53 has already lost digits, yet String(n) is plain digits until 1e21 and passes the
   // INT pattern of client.ts, so the SDK quoted and signed for a rounded amount. 1e21 and above print as 1e+21 and were refused.
   // Red on 5950aa3. Mutant: drop the Number.isSafeInteger guards in amountOf and pair (amountIn and userMinOut).
