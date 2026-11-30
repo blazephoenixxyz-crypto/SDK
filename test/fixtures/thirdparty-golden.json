@@ -1555,6 +1555,45 @@
        "robinhood:robinhood"
       ],
       "chain": "robinhood",
+      "address": "0xb200000000000000000000c2e324d24d7eecd1fb",
+      "issuer": null,
+      "symbol": null,
+      "name": null,
+      "isin": null,
+      "minted": null,
+      "listed_on_other_chain": null,
+      "impostor": null,
+      "delisted_at": null,
+      "issuer_like_address": null,
+      "registry_age_s": 264,
+      "checked_at": "2026-11-30T17:22:36.138Z",
+      "passport": "https://proofofstock.com/?chain=robinhood&address=0xb200000000000000000000c2e324d24d7eecd1fb",
+      "case": null
+     }
+    },
+    "expect": {
+     "status": "not_listed",
+     "chain": "robinhood",
+     "headline": "Not on Robinhood's list"
+    },
+    "expectRequest": {
+     "url": "https://proofofstock.com/verify?chain=robinhood&address=0xb200000000000000000000c2e324d24d7eecd1fb"
+    }
+   },
+   {
+    "name": "issuer_not_listed_other_address_is_unavailable",
+    "input": {
+     "chainId": 8453,
+     "address": "0xb200000000000000000000C2e324d24d7eEcd1fb"
+    },
+    "response": {
+     "status": 200,
+     "body": {
+      "listed": false,
+      "registries_checked": [
+       "coinbase:base"
+      ],
+      "chain": "base",
       "address": "0x4200000000000000000000000000000000000006",
       "issuer": null,
       "symbol": null,
@@ -1572,12 +1611,90 @@
      }
     },
     "expect": {
-     "status": "not_listed",
-     "chain": "robinhood",
-     "headline": "Not on Robinhood's list"
+     "status": "unavailable",
+     "headline": "Issuer check unavailable"
     },
     "expectRequest": {
-     "url": "https://proofofstock.com/verify?chain=robinhood&address=0xb200000000000000000000c2e324d24d7eecd1fb"
+     "url": "https://proofofstock.com/verify?chain=base&address=0xb200000000000000000000c2e324d24d7eecd1fb"
+    }
+   },
+   {
+    "name": "issuer_not_listed_other_chain_is_unavailable",
+    "input": {
+     "chainId": 8453,
+     "address": "0x4200000000000000000000000000000000000006"
+    },
+    "response": {
+     "status": 200,
+     "body": {
+      "listed": false,
+      "registries_checked": [
+       "coinbase:base"
+      ],
+      "chain": "robinhood",
+      "address": "0x4200000000000000000000000000000000000006",
+      "issuer": null,
+      "symbol": null,
+      "name": null,
+      "isin": null,
+      "minted": null,
+      "listed_on_other_chain": null,
+      "impostor": null,
+      "delisted_at": null,
+      "issuer_like_address": null,
+      "registry_age_s": 264,
+      "checked_at": "2026-11-30T17:22:36.138Z",
+      "passport": "https://proofofstock.com/?chain=base&address=0x4200000000000000000000000000000000000006",
+      "case": null
+     }
+    },
+    "expect": {
+     "status": "unavailable",
+     "headline": "Issuer check unavailable"
+    }
+   },
+   {
+    "name": "issuer_impostor_other_address_is_unavailable",
+    "input": {
+     "chainId": 8453,
+     "address": "0x4200000000000000000000000000000000000006"
+    },
+    "response": {
+     "status": 200,
+     "body": {
+      "listed": false,
+      "registries_checked": [
+       "coinbase:base"
+      ],
+      "chain": "base",
+      "address": "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "issuer": null,
+      "symbol": null,
+      "name": null,
+      "isin": null,
+      "minted": null,
+      "listed_on_other_chain": null,
+      "impostor": {
+       "kinds": [
+        "registry_symbol"
+       ],
+       "imitates_symbol": "AAPLc",
+       "listed_address": "0xb200000000000000000000c2e324d24d7eecd1fb"
+      },
+      "delisted_at": null,
+      "issuer_like_address": null,
+      "registry_age_s": 264,
+      "checked_at": "2026-11-30T17:22:36.138Z",
+      "passport": "https://proofofstock.com/?chain=base&address=0x4200000000000000000000000000000000000006",
+      "case": null
+     }
+    },
+    "expect": {
+     "status": "unavailable",
+     "headline": "Issuer check unavailable"
+    },
+    "expectRequest": {
+     "url": "https://proofofstock.com/verify?chain=base&address=0x4200000000000000000000000000000000000006"
     }
    },
    {

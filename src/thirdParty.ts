@@ -226,7 +226,7 @@ function issuerResult(
  * Proof of Stock issuer-list check for one token. Opt-in; never throws.
  *
  * Status order: unsupported_chain (not Base or Robinhood Chain, or not an address; no request) >
- * unavailable (failure, or `listed` not a boolean) > listed > impostor (a strong lookalike kind
+ * unavailable (failure, `listed` not a boolean, or an answer naming another chain or address) > listed > impostor (a strong lookalike kind
  * and a symbol it imitates) > not_listed.
  */
 export async function proofOfStockIssuer(o: ThirdPartyOptions): Promise<IssuerSignal> {
@@ -239,6 +239,10 @@ export async function proofOfStockIssuer(o: ThirdPartyOptions): Promise<IssuerSi
   const body = await getJson(url, o);
   const base = { chain: pos.chain };
   if (!isObject(body) || typeof body.listed !== 'boolean') {
+    return issuerResult('unavailable', 'Issuer check unavailable', chainId, base);
+  }
+  // Any verdict counts only for the token asked: the answer must name the same chain and address.
+  if (body.chain !== pos.chain || typeof body.address !== 'string' || body.address.toLowerCase() !== o.address.toLowerCase()) {
     return issuerResult('unavailable', 'Issuer check unavailable', chainId, base);
   }
   const checkedAt = str(body.checked_at);

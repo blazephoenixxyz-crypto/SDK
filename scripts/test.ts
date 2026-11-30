@@ -2500,6 +2500,9 @@ console.log('crossChain · crossChainPrice / crossChainAverage (RPC)');
 //   m6 getJson drops the User-Agent in Node                         -> 'tp golden request init' + 'tp user-agent node' go red
 //   m7 the User-Agent is also sent when a document exists (browser) -> 'tp user-agent browser' goes red
 //   m8 USER_AGENT version drifts from package.json                  -> 'tp user-agent version' + 'tp golden request init' go red
+//   m9 the identity check refuses only a listed answer             -> the three '..._is_unavailable' golden cases go red
+//   m10 the identity check skips the chain                          -> 'issuer_not_listed_other_chain_is_unavailable' goes red
+//   m11 a one-byte change in the fixture                            -> 'tp golden fixture sha256' goes red
 // Not tested: a runtime without `process` (a browser without document stub); the `document` stub
 // stands in for the browser.
 console.log('thirdParty');
@@ -2507,9 +2510,9 @@ console.log('thirdParty');
   const tp = await import('../src/thirdParty.js');
   const raw = readFileSync('test/fixtures/thirdparty-golden.json');
   eq('tp golden fixture sha256 (byte-identical in every repo)', createHash('sha256').update(raw).digest('hex'),
-    'fdb2b82d3aa5f61f15179a7c4239d0dd89216dcf49eeb70e092e7008c6ef3d39');
+    '2724349184f562b89f314bd1a87c6af99a54c3462064d27e8ed640ae0b757531');
   const golden = JSON.parse(raw.toString('utf8'));
-  eq('tp golden case counts', [golden.stockguard.cases.length, golden.proofofstock.cases.length], [16, 12]);
+  eq('tp golden case counts', [golden.stockguard.cases.length, golden.proofofstock.cases.length], [16, 15]);
   eq('tp golden label and note', [tp.THIRD_PARTY_LABEL, tp.THIRD_PARTY_NOTE], [golden.common.label, golden.common.note]);
   const forbiddenKeys: string[] = golden.common.forbiddenOutputKeys;
   const forbiddenReq: string[] = golden.common.forbiddenRequestSubstrings;
