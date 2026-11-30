@@ -85,7 +85,8 @@ export function scrubUrls(text: string): string {
   // `://` also reaches a message JSON-escaped (`:\/\/`) or percent-encoded (`%3A%2F%2F`).
   return text.replace(/\b(?:https?|wss?)(?::(?:\\?\/){2}|%3A%2F%2F)[^\s"'<>]+/gi, (m) => {
     let u = m.replace(/\\\//g, '/');
-    try { u = /%3A%2F%2F/i.test(u) ? decodeURIComponent(u) : u; } catch { return '<invalid url>'; }
+    // Decode only a URL whose own separator is encoded; a literal URL keeps its escapes (`%2F` in userinfo stays userinfo).
+    try { u = /^[a-z]+%3A%2F%2F/i.test(u) ? decodeURIComponent(u) : u; } catch { return '<invalid url>'; }
     return redact(u);
   });
 }

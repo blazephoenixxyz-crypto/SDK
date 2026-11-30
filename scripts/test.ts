@@ -138,6 +138,13 @@ for (const u of ['https:\\/\\/base-mainnet.example.com\\/v2\\/SECRETKEY', 'wss:\
   const out = scrubUrls(`{"error":"bad gateway","url":"${u}"}`);
   check(`scrubUrls hides an escaped or encoded URL (${u.slice(0, 12)})`, !out.includes('SECRETKEY') && out.startsWith('{"error":"bad gateway","url":"'), out);
 }
+// A literal URL keeps its own percent escapes: an encoded URL in its query must not decode the userinfo into a host.
+// Mutant: decode whenever the match contains %3A%2F%2F (red: the literal row below prints https://secret/…).
+eq('scrubUrls keeps the host of a literal URL whose query holds an encoded URL',
+  scrubUrls('url: https://SECRET%2Fpart@rpc.example/path?next=https%3A%2F%2Fother.example'), 'url: https://rpc.example/…');
+// Mutant: never decode (red: the encoded URL's userinfo and path stay inside one opaque string).
+eq('scrubUrls decodes a URL whose own separator is encoded',
+  scrubUrls('url: https%3A%2F%2FSECRET%3Apart%40rpc.example%2Fv2%2FKEY'), 'url: https://rpc.example/…');
 {
   // A node that fails the way an HTTP transport does: its error text quotes the URL it called.
   const leaky = { request: async () => { throw new Error('HTTP request failed.\n\nStatus: 401\nURL: https://base-mainnet.example.com/v2/SECRETKEY\nRequest body: {}'); } };
