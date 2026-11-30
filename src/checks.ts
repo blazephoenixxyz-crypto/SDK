@@ -41,15 +41,19 @@ export function executionCheck(pv: Preview, x: ExactReading | undefined, toleran
   const net = 'reverted' in x ? 0n : x.net;
   const samePath = 'reverted' in x ? undefined : x.samePath;
   const gapBps = net > 0n ? Number(((pv.netOut - net) * 10_000n) / net) : undefined;
+  // Thresholds compare the unrounded gap by cross-multiplication; only the reported gapBps is truncated.
+  const scaledGap = (pv.netOut - net) * 10_000n;
+  const above = (bps: number) => scaledGap > BigInt(bps) * net;
+  const below = (bps: number) => scaledGap < -BigInt(bps) * net;
   const verdict: Verdict = net === 0n
     ? (pv.canExecute ? 'danger' : 'blocked')
-    : gapBps! > HARD_IMPACT_BPS ? 'danger'
-    : Math.abs(gapBps!) > toleranceBps ? 'caution' : 'ok';
+    : above(HARD_IMPACT_BPS) ? 'danger'
+    : above(toleranceBps) || below(toleranceBps) ? 'caution' : 'ok';
   const note = net === 0n
     ? 'The dry-run finds no fill for this request while the preview does: do not send.'
-    : gapBps! > toleranceBps
+    : above(toleranceBps)
       ? 'The preview promises more than the dry-run pays: the minimum is set from the dry-run, so the swap reverts rather than under-deliver.'
-      : gapBps! < -toleranceBps
+      : below(toleranceBps)
         ? 'The fast preview is conservative here (thin concentrated venue): execution pays more than it shows. The quote and the minimum use the dry-run.'
         : 'The preview and the dry-run agree within your slippage.';
   return {

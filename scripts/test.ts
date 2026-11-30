@@ -586,6 +586,18 @@ console.log('client · execution check');
   const qo = await mk({ exactFor: over }).quote(REQ);
   eq('xc: preview above the dry-run past the hard line → danger', [qo.checks.execution?.verdict, qo.checks.execution?.gapBps, qo.checks.verdict], ['danger', 4285, 'danger']);
   await throwsCode('xc: preview far above the dry-run → buildSwap refused', () => mk({ exactFor: over }).buildSwap(SW), 'execution_mismatch');
+  // Thresholds compare the unrounded gap. Dry-run gross 2_499_999_999 → net 2_492_999_999: the preview is
+  // just past 1.2x the dry-run, gap 2000.0000x bps (2000 when truncated) → still danger, and buildSwap refuses.
+  // Mutant: verdict from the truncated gapBps (red: caution, and buildSwap builds).
+  const edge = await mk({ exactFor: () => 2_499_999_999n }).quote(REQ);
+  eq('xc: gap just above the hard line → danger, reported gap 2000',
+    [edge.checks.execution?.exactNetOut, edge.checks.execution?.verdict, edge.checks.execution?.gapBps, edge.checks.verdict], [2_492_999_999n, 'danger', 2000, 'danger']);
+  await throwsCode('xc: gap just above the hard line → buildSwap refused', () => mk({ exactFor: () => 2_499_999_999n }).buildSwap(SW), 'execution_mismatch');
+  // Dry-run gross 2_985_074_626 → net 2_976_716_417: gap 50.0000x bps, just above the 50 bps slippage → caution.
+  // Mutant: tolerance compared with the truncated gapBps (red: ok).
+  const near = await mk({ exactFor: () => 2_985_074_626n }).quote(REQ);
+  eq('xc: gap just above slippage → caution, reported gap 50',
+    [near.checks.execution?.exactNetOut, near.checks.execution?.verdict, near.checks.execution?.gapBps], [2_976_716_417n, 'caution', 50]);
   // A gap inside the caller's slippage is ok (default mock: 5 wei under the gross).
   const qk = await mk({}).quote(REQ);
   eq('xc: agreement within slippage → ok, verdict untouched', [qk.checks.execution?.verdict, qk.checks.verdict], ['ok', 'ok']);
@@ -1545,6 +1557,26 @@ for (const leak of LEAKS) {
   await failsClean('getFills: getLogs failure is rpc_error without the key (control)',
     () => new BlazePhoenix({ rpc: { base: n2 }, registry: { mode: 'embedded' }, retries: 0 }).getFills({ chain: 'base', fromBlock: 0n, toBlock: 1n }), 'rpc_error');
 }
+// The execution check never runs without a block pin: a failed head read fails the call closed,
+// before any preview or dry-run read. Mutant: getBlockNumber().catch(() => undefined) in quote
+// (red: quote resolves, unpinned) and in buildSwap (red: buildSwap resolves, unpinned).
+{
+  const REQ = { chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 10n ** 18n } as const;
+  const SW = { ...REQ, recipient: ME, deadline: 2_000_000_000n } as const;
+  const headDown = (opts: Record<string, unknown> = {}) => {
+    const m = mockProvider();
+    const node = faultyNode(m.provider, (method) => method === 'eth_blockNumber', LEAKS[0]);
+    return { calls: m.calls, blaze: new BlazePhoenix({ rpc: { base: node }, registry: { mode: 'embedded' }, retries: 0, cacheTtlMs: 0, ...opts }) };
+  };
+  const q = headDown();
+  await failsClean('xc: head-block failure → quote fails closed (rpc_error)', () => q.blaze.quote(REQ), 'rpc_error');
+  check('xc: head-block failure → quote reads neither the preview nor the dry-run', !q.calls.some((c) => c.fn?.startsWith('preview')));
+  const s = headDown();
+  await failsClean('xc: head-block failure → buildSwap fails closed (rpc_error)', () => s.blaze.buildSwap(SW), 'rpc_error');
+  check('xc: head-block failure → buildSwap reads neither the preview nor the dry-run', !s.calls.some((c) => c.fn?.startsWith('preview')));
+  // Control: with the execution check off, no head read is needed and the preview answers.
+  eq('xc: execution check off → quote needs no head read (control)', (await headDown({ executionCheck: false }).blaze.quote(REQ)).amountOutBasis, 'preview');
+}
 // watchFills hands the caller's onError a BlazeError, never the raw transport error.
 {
   const { provider } = mockProvider();
@@ -1598,8 +1630,9 @@ for (const leak of LEAKS) {
   }
   // A combination that does not throw never reaches the failing method, so it proves nothing on its own and
   // counts as nothing; instead the set that does reach a failure is pinned, so a new read is a decision.
+  // quote and buildSwap read the head for the execution check's block pin and fail closed without it.
   eq('census: the method x RPC pairs that reach the failing node', thrown, [
-    'getFills eth_blockNumber', 'quote eth_call', 'quoteExact eth_call', 'buildSwap eth_call', 'tokenInfo eth_call', 'getFills eth_getLogs',
+    'quote eth_blockNumber', 'buildSwap eth_blockNumber', 'getFills eth_blockNumber', 'quote eth_call', 'quoteExact eth_call', 'buildSwap eth_call', 'tokenInfo eth_call', 'getFills eth_getLogs',
   ]);
 }
 // Static census: every RPC read in src/client.ts sits under a try whose catch wraps it, or carries its own .catch.

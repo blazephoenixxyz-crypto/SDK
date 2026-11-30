@@ -426,9 +426,11 @@ export class BlazePhoenix {
       if (hit) return hit;
     }
     const q = await singleflight(key, async () => {
-      // Both reads at one block: the given one, else the head read once.
+      // Both reads at one block: the given one, else the head read once. No head, no check: fail closed.
       let at = req.blockNumber;
-      if (this.execCheck && at === undefined) at = await ctx.client.getBlockNumber().catch(() => undefined);
+      if (this.execCheck && at === undefined) {
+        try { at = await ctx.client.getBlockNumber(); } catch (e) { this.wrapReadError(e, 'block number'); }
+      }
       const [{ pv, fb }, x] = await Promise.all([
         this.readPreview(ctx, tIn.address, tOut.address, amountIn, userMinOut, at),
         this.execCheck ? this.readExact(ctx, tIn.address, tOut.address, amountIn, at) : Promise.resolve(undefined),
@@ -702,12 +704,11 @@ export class BlazePhoenix {
     let encodedBy: SwapPlan['encodedBy'] = 'sdk';
     let entry: SwapPlan['entry'];
     let minOut: bigint;
-    // exact: both reads pinned to one block, so the dry-run prices the route the calldata executes.
+    // exact or the execution check: both reads pinned to one block, so the dry-run prices the route
+    // the calldata executes. No head, no check: fail closed.
     let at: bigint | undefined;
-    if (req.exact) {
+    if (req.exact || this.execCheck) {
       try { at = await ctx.client.getBlockNumber(); } catch (e) { this.wrapReadError(e, 'block number'); }
-    } else if (this.execCheck) {
-      at = await ctx.client.getBlockNumber().catch(() => undefined);
     }
     const pin = at !== undefined ? { blockNumber: at } : {};
     let exactOut: bigint | undefined;
