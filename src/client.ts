@@ -640,6 +640,8 @@ export class BlazePhoenix {
    * signed or sent — `execute` does that with YOUR wallet.
    */
   async buildSwap(req: SwapRequest): Promise<SwapPlan> {
+    // A truthy non-boolean ("false", 1) would switch the exact path on: only a boolean says which.
+    if (req?.exact !== undefined && typeof req.exact !== 'boolean') throw new BlazeError('bad_request', 'exact must be true or false');
     const ctx = await this.ctx(req);
     const { tIn, tOut, amountIn, userMinOut } = await this.pair(ctx, req);
     if (!req.recipient || !HEX_ADDR.test(req.recipient)) throw new BlazeError('bad_request', 'recipient must be a 0x address');

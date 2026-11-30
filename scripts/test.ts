@@ -11,7 +11,7 @@ import {
 import { formatAbiItem } from 'viem/utils';
 import { BLAZE_ERRORS_ABI, ERC20_ABI, QUOTER_ABI, ROUTER_ABI, SOLVER_ABI } from '../src/abis.js';
 import {
-  BASE_BUILDER_SUFFIX, CHAINS, EXECUTION_PROOF_TOPIC0, FEE_BPS, FEE_TOPIC0, SURPLUS_TOPIC0, SWAP_TOPIC0, resolveChain,
+  BASE_BUILDER_SUFFIX, CHAINS, EXECUTION_PROOF_TOPIC0, FEE_BPS, FEE_TOPIC0, SURPLUS_TOPIC0, SWAP_TOPIC0, resolveChain, tryResolveChain,
 } from '../src/constants.js';
 import { EMBEDDED_DEPLOYMENTS, featuresOf, matchesSelector } from '../src/deployments.js';
 import { Registry } from '../src/registry.js';
@@ -1589,8 +1589,12 @@ for (const leak of LEAKS) {
 {
   const { provider } = mockProvider();
   const blaze = new BlazePhoenix({ rpc: { base: provider }, registry: { mode: 'embedded' }, retries: 0 });
-  for (const chain of ['solana', 999999, '0x2105', '', 'base mainnet']) {
-    await throwsCode(`resolveChain(${JSON.stringify(chain)}) → bad_chain`, () => resolveChain(chain as never), 'bad_chain');
+  // Red on 5950aa3: an inherited key ('constructor', '__proto__', 'toString') read the alias table's prototype and
+  // came back truthy, and a non-primitive was String()-ed into an alias ([8453] -> '8453', { toString } -> 'base').
+  // Mutant: resolveChain back to `ALIASES[String(chain).trim().toLowerCase()]` without the typeof and Object.hasOwn guards.
+  const show = (c: unknown) => (typeof c === 'bigint' ? `${c}n` : JSON.stringify(c));
+  for (const chain of ['solana', 999999, '0x2105', '', 'base mainnet', 'constructor', '__proto__', 'toString', [8453], { toString: () => 'base' }, 8453n]) {
+    await throwsCode(`resolveChain(${show(chain)}) → bad_chain`, () => resolveChain(chain as never), 'bad_chain');
     for (const [name, fn] of [
       ['quote', () => blaze.quote({ chain: chain as never, tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 1n })],
       ['buildSwap', () => blaze.buildSwap({ chain: chain as never, tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 1n, recipient: EVIL })],
@@ -1599,11 +1603,20 @@ for (const leak of LEAKS) {
       ['getFills', () => blaze.getFills({ chain: chain as never })],
       ['resolveDeployment', () => blaze.resolveDeployment({ chain: chain as never })],
     ] as [string, () => unknown][]) {
-      await throwsCode(`${name}(chain ${JSON.stringify(chain)}) → bad_chain`, fn, 'bad_chain');
+      await throwsCode(`${name}(chain ${show(chain)}) → bad_chain`, fn, 'bad_chain');
     }
   }
   eq('a padded alias still resolves (control)', resolveChain(' base '), 8453);
   eq('8453 still resolves (control)', resolveChain(8453), 8453);
+  eq('tryResolveChain: an inherited key is not a chain', ['constructor', '__proto__', 'hasOwnProperty'].map((c) => tryResolveChain(c)), [undefined, undefined, undefined]);
+  eq('tryResolveChain: a non-primitive is not a chain', [[8453], { toString: () => 'base' }, 8453n].map((c) => tryResolveChain(c as never)), [undefined, undefined, undefined]);
+  eq('tryResolveChain: 8453 and "base" still resolve (control)', [tryResolveChain(8453), tryResolveChain('base')], [8453, 8453]);
+  // `exact` is a boolean switch: a truthy non-boolean ("false", 1) used to switch it on silently.
+  // Red on 5950aa3. Mutant: drop the typeof req.exact guard in buildSwap.
+  for (const exact of ['false', 'true', 1, 0, null]) {
+    await throwsCode(`buildSwap(exact ${JSON.stringify(exact)}) → bad_request`,
+      () => blaze.buildSwap({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 1n, recipient: EVIL, exact: exact as never }), 'bad_request');
+  }
 }
 // 4731 — decodeRevertData reports a `code` only for an enumerated protocol error or a Panic.
 {

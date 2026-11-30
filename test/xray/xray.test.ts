@@ -24,6 +24,9 @@ test('state_mismatch: tampered inputHash, tampered input, foreign version, recor
 test('bad_responses and bad_input fail closed', () => {
   assert.equal(code(() => xrayStep(first().state, [{ result: '0x2105' }])), 'bad_responses');
   assert.equal(code(() => xrayStart({ ...IN, chainId: 999 })), 'bad_input');
+  // chainId is a number: a string or an inherited key read XRAY_DEPLOYMENTS by property name. Red on 5950aa3.
+  // Mutant: drop the typeof input.chainId === 'number' guard in xrayProgram.
+  for (const chainId of ['8453', 'constructor', '__proto__', 8453n]) assert.equal(code(() => xrayStart({ ...IN, chainId } as any)), 'bad_input', String(chainId));
   assert.equal(code(() => xrayStart({ ...IN, amountIn: 0n })), 'bad_input');
   assert.equal(code(() => xrayStart({ ...IN, token: 'nope' })), 'bad_input');
   assert.equal(code(() => xrayStart({ ...IN, maxTaxBps: undefined } as any)), 'bad_input');

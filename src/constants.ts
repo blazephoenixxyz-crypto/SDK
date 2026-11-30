@@ -97,7 +97,7 @@ const ALIASES: Record<string, SupportedChainId> = {
 
 /** Accepts a chain id (number or numeric string) or a human alias. */
 export function resolveChain(chain: number | string): SupportedChainId {
-  const id = ALIASES[String(chain).trim().toLowerCase()];
+  const id = tryResolveChain(chain);
   if (!id) {
     throw new BlazeError('bad_chain',
       `Unsupported chain "${chain}" — use 8453/base, 1/eth, 10/optimism, `
@@ -109,7 +109,10 @@ export function resolveChain(chain: number | string): SupportedChainId {
 
 /** Non-throwing variant, for config parsing. */
 export function tryResolveChain(chain: number | string): SupportedChainId | undefined {
-  return ALIASES[String(chain).trim().toLowerCase()];
+  // Only a number or a string, and only the table's own keys: 'constructor' or '__proto__' is not a chain.
+  if (typeof chain !== 'number' && typeof chain !== 'string') return undefined;
+  const key = String(chain).trim().toLowerCase();
+  return Object.hasOwn(ALIASES, key) ? ALIASES[key] : undefined;
 }
 
 export const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000' as const;
