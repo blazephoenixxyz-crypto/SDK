@@ -83,10 +83,16 @@ export function redact(url: string): string {
  *  key and all, so a message is scrubbed before it leaves the router. */
 export function scrubUrls(text: string): string {
   // `://` also reaches a message JSON-escaped (`:\/\/`) or percent-encoded (`%3A%2F%2F`).
-  return text.replace(/\b(?:https?|wss?)(?::(?:\\?\/){2}|%3A%2F%2F)[^\s"'<>]+/gi, (m) => {
+  // No leading `\b`: a URL after a percent-encoded delimiter (`url%3Dhttps…`) follows a word character.
+  return text.replace(/(?:https?|wss?)(?::(?:\\?\/){2}|%3A%2F%2F)[^\s"'<>]+/gi, (m) => {
     let u = m.replace(/\\\//g, '/');
     // Decode only a URL whose own separator is encoded; a literal URL keeps its escapes (`%2F` in userinfo stays userinfo).
-    try { u = /^[a-z]+%3A%2F%2F/i.test(u) ? decodeURIComponent(u) : u; } catch { return '<invalid url>'; }
+    if (/^[a-z]+%3A%2F%2F/i.test(u)) {
+      try { u = decodeURIComponent(u); } catch { return '<invalid url>'; }
+      // An `@` the parser did not take as the end of userinfo means a decoded `/ ? #` split the authority
+      // (mixed or ambiguous encoding): which part was the credential cannot be told, so fail closed.
+      try { const p = new URL(u); if (u.includes('@') && !p.username && !p.password) return '<invalid url>'; } catch { return '<invalid url>'; }
+    }
     return redact(u);
   });
 }

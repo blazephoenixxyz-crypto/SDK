@@ -106,10 +106,24 @@ export async function readJson(res: Response, ms: number): Promise<unknown> {
     res.body?.cancel().catch(() => {});
     throw new Error(`HTTP ${res.status}`);
   }
-  const body = res.json();
+  // An owned reader, so the deadline can cancel the read instead of leaving the download running.
+  const reader = res.body?.getReader();
+  if (!reader) return res.json();
+  const body = (async () => {
+    const dec = new TextDecoder();
+    let text = '';
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      text += dec.decode(value, { stream: true });
+    }
+    return JSON.parse(text + dec.decode()) as unknown;
+  })();
   body.catch(() => {});
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`body not read within ${ms} ms`)), ms); });
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => { reader.cancel().catch(() => {}); reject(new Error(`body not read within ${ms} ms`)); }, ms);
+  });
   try { return await Promise.race([body, late]); } finally { clearTimeout(timer); }
 }
 

@@ -145,6 +145,20 @@ eq('scrubUrls keeps the host of a literal URL whose query holds an encoded URL',
 // Mutant: never decode (red: the encoded URL's userinfo and path stay inside one opaque string).
 eq('scrubUrls decodes a URL whose own separator is encoded',
   scrubUrls('url: https%3A%2F%2FSECRET%3Apart%40rpc.example%2Fv2%2FKEY'), 'url: https://rpc.example/…');
+// An encoded URL whose decoded `@` the parser does not take as the end of userinfo (mixed encoding, or a
+// `%2F` inside the credential) cannot say which part was the credential, so the match fails closed.
+// Red on 152cf3a (both rows print https://secret/…). Mutant: drop the stray-`@` test (red: both rows).
+// Mutant: fail closed on every encoded match (red: the "decodes a URL whose own separator" row above).
+for (const s of ['url: https%3A%2F%2FSECRET%2Fpart@rpc.example/path', 'url: https%3A%2F%2FSECRET%2Fpart%40rpc.example']) {
+  const out = scrubUrls(s);
+  check(`scrubUrls fails closed on an ambiguous encoded URL (${s.slice(25)})`, out === 'url: <invalid url>' && !/secret/i.test(out), out);
+}
+// A URL after a percent-encoded delimiter (`url%3Dhttps…`): `\b` fails after the `D` of `%3D`.
+// Red on 152cf3a (the text went out whole). Mutant: restore the leading \b (red).
+{
+  const out = scrubUrls('next: url%3Dhttps%3A%2F%2Frpc.example%2Fsk-SECRET&x=1');
+  check('scrubUrls hides a URL that follows a percent-encoded delimiter', !/secret/i.test(out) && out.includes('https://rpc.example/…'), out);
+}
 {
   // A node that fails the way an HTTP transport does: its error text quotes the URL it called.
   const leaky = { request: async () => { throw new Error('HTTP request failed.\n\nStatus: 401\nURL: https://base-mainnet.example.com/v2/SECRETKEY\nRequest body: {}'); } };
@@ -286,12 +300,16 @@ console.log('registry');
   ];
   for (const [label, start] of bodyRows) {
     const stallWarn: string[] = [];
-    const stallFetch = (async () => new Response(new ReadableStream<Uint8Array>({ start }), { status: 200 })) as unknown as typeof fetch;
+    let stallCancelled = 0;
+    const stallFetch = (async () => new Response(new ReadableStream<Uint8Array>({ start, cancel() { stallCancelled++; } }), { status: 200 })) as unknown as typeof fetch;
     const r = new Registry({ mode: 'auto', url: `https://registry-stall.example/${label.length}`, fetchFn: stallFetch, timeoutMs: 200, onWarning: (m) => stallWarn.push(m) });
     const t2 = Date.now();
     const out = await raceHang(r.ready(), 2_000);
     check(`ready(): a body that stalls after ${label} fails by name within the deadline`,
       out === 'done' && Date.now() - t2 < 1_000 && stallWarn.some((m) => m.includes('body not read within 200 ms')), `${out} ${stallWarn.join(' | ')}`);
+    // The deadline cancels the read, so a later refresh does not leave this download running.
+    // Red on 152cf3a (res.json() kept reading). Mutant: drop the reader.cancel() on the deadline (red).
+    check(`ready(): the deadline cancels the stalled body (${label})`, stallCancelled === 1, String(stallCancelled));
   }
   {
     // Control: a slow body that completes inside the deadline is merged.
