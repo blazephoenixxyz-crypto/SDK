@@ -106,8 +106,13 @@ console.log('no shipped RPC');
   const urls = [...src.matchAll(/https?:\/\/[a-z0-9.-]+/g)].map((m) => m[0]);
   const allowed = /^https:\/\/(blazephoenix\.xyz|github\.com|etherscan\.io|basescan\.org|optimistic\.etherscan\.io|arbiscan\.io|robinhoodchain\.blockscout\.com)$/;
   // RFC 2606 reserved names (…example) are documentation placeholders, not nodes.
-  const stray = urls.filter((u) => !allowed.test(u) && !/localhost|127\.0\.0\.1|\.example(\.com)?$/.test(u));
+  // Opt-in third-party signals (src/thirdParty.ts) may name their two providers, and only there.
+  const thirdPartyHosts = /^https:\/\/(stockguard\.dev|proofofstock\.com)$/;
+  const stray = urls.filter((u) => !allowed.test(u) && !thirdPartyHosts.test(u) && !/localhost|127\.0\.0\.1|\.example(\.com)?$/.test(u));
   check('the only URLs in src are our docs/registry and explorers', stray.length === 0, stray.join(', '));
+  const elsewhere = readdirSync('src').filter((f) => f.endsWith('.ts') && f !== 'thirdParty.ts')
+    .filter((f) => /stockguard\.dev|proofofstock\.com/i.test(readFileSync(join('src', f), 'utf8')));
+  check('third-party hosts appear only in src/thirdParty.ts', elsewhere.length === 0, elsewhere.join(', '));
   check('rpc_required when no RPC is configured', true);
   await throwsCode('a client without rpc refuses on-chain calls (rpc_required)',
     () => new BlazePhoenix({ registry: { mode: 'embedded' } }).quote({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 1n }), 'rpc_required');
@@ -2482,6 +2487,221 @@ console.log('crossChain · crossChainPrice / crossChainAverage (RPC)');
     const id = await one(routed([6]), { chain: 'base', token: 'USDC', amountIn: 10n ** 6n });
     eq('crossChainPrice: the dollar token itself → price 1 USD, impactBps null (nothing is quoted)',
       [id.status, id.priceUsd, id.impactBps, /dollar token/.test(id.impactNote ?? '')], ['measured', USD_E18, null, true]);
+  }
+}
+
+// ── optional third-party signals (StockGuard, Proof of Stock) ────────────────
+// Mutants each check below must kill (proved by a local script; see the PR):
+//   m1 client.ts quote() attaches thirdPartySignals() to the quote -> 'tp quote byte-identical' + 'tp no fetch during quote' go red
+//   m2 getJson rethrows instead of returning null                  -> 'tp golden' failure cases + 'tp never throws' go red
+//   m3 stockGuardNav falls back to a row by symbol                 -> 'tp no symbol fallback' goes red
+//   m4 a module cache remembers an unavailable result              -> 'tp no cache' goes red
+//   m5 a NAV result spreads the provider row                       -> 'tp golden forbidden keys' + 'tp exact NAV keys' go red
+console.log('thirdParty');
+{
+  const tp = await import('../src/thirdParty.js');
+  const raw = readFileSync('test/fixtures/thirdparty-golden.json');
+  eq('tp golden fixture sha256 (byte-identical in every repo)', createHash('sha256').update(raw).digest('hex'),
+    '3180b665f2ad25cfc6869d78531c5e9a9a260d22e46625cd2137b377bf13d0c3');
+  const golden = JSON.parse(raw.toString('utf8'));
+  eq('tp golden case counts', [golden.stockguard.cases.length, golden.proofofstock.cases.length], [16, 12]);
+  eq('tp golden label and note', [tp.THIRD_PARTY_LABEL, tp.THIRD_PARTY_NOTE], [golden.common.label, golden.common.note]);
+  const forbiddenKeys: string[] = golden.common.forbiddenOutputKeys;
+  const forbiddenReq: string[] = golden.common.forbiddenRequestSubstrings;
+  const keysDeep = (v: unknown, out: string[] = []): string[] => {
+    if (Array.isArray(v)) v.forEach((x) => keysDeep(x, out));
+    else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) { out.push(k); keysDeep(x, out); }
+    return out;
+  };
+  type Req = { url: string; init: Record<string, unknown> };
+  const never = new Promise<never>(() => {});
+  // A fetch that serves one golden response and records every request.
+  const served = (resp: any) => {
+    const reqs: Req[] = [];
+    const fetch = async (url: string, init: { signal: AbortSignal }) => {
+      reqs.push({ url, init: init as unknown as Record<string, unknown> });
+      if (resp.throws === 'timeout') return never;
+      if (resp.throws === 'network') throw new TypeError('fetch failed');
+      return { status: resp.status, text: async () => (resp.raw ?? JSON.stringify(resp.body)) };
+    };
+    return { fetch, reqs };
+  };
+  for (const [key, run] of [['stockguard', tp.stockGuardNav], ['proofofstock', tp.proofOfStockIssuer]] as const) {
+    const provider = golden.common.providers[key];
+    for (const c of golden[key].cases) {
+      const { fetch, reqs } = served(c.response);
+      let got: any;
+      try { got = await run({ ...c.input, fetch, timeoutMs: c.response.throws === 'timeout' ? 30 : 4000 }); }
+      catch (e) { got = { threw: String(e) }; }
+      const want = Object.fromEntries(Object.keys(c.expect).map((k) => [k, got[k]]));
+      eq(`tp golden ${provider.name} ${c.name}`, want, c.expect);
+      eq(`tp golden ${provider.name} ${c.name} tag`, [got.label, got.note, got.provider, got.providerUrl],
+        [golden.common.label, golden.common.note, provider.name, provider.url]);
+      const leaked = keysDeep(got).filter((k) => forbiddenKeys.includes(k));
+      check(`tp golden forbidden keys absent ${c.name}`, leaked.length === 0, leaked.join(','));
+      if (c.response.mustNotFetch) eq(`tp golden no request ${c.name}`, reqs.length, 0);
+      else {
+        eq(`tp golden one request ${c.name}`, reqs.length, 1);
+        if (c.expectRequest) eq(`tp golden request url ${c.name}`, reqs[0]?.url, c.expectRequest.url);
+        const bad = forbiddenReq.filter((x) => (reqs[0]?.url ?? '').toLowerCase().includes(x));
+        check(`tp golden request carries nothing of the caller ${c.name}`, bad.length === 0, bad.join(','));
+        eq(`tp golden request init is only a signal ${c.name}`, Object.keys(reqs[0]?.init ?? {}), ['signal']);
+      }
+    }
+  }
+
+  // Privacy: StockGuard never learns the address; Proof of Stock gets chain + lowercased address only,
+  // whatever else a caller passes.
+  {
+    const addr = '0xb200000000000000000000C2e324d24d7eEcd1fb';
+    const okNav = served(golden.stockguard.cases[0].response);
+    const okPos = served(golden.proofofstock.cases[0].response);
+    const extra = { wallet: '0x1111111111111111111111111111111111111111', amount: '1000', side: 'buy', rpc: 'https://rpc.example' };
+    await tp.stockGuardNav({ chainId: 8453, address: addr, fetch: okNav.fetch, ...extra } as any);
+    await tp.proofOfStockIssuer({ chainId: 8453, address: addr, fetch: okPos.fetch, ...extra } as any);
+    eq('tp privacy StockGuard url is the fixed board url', okNav.reqs.map((r) => r.url), [tp.STOCKGUARD_BOARD_URL]);
+    check('tp privacy StockGuard url never carries the address', okNav.reqs.length === 1 && !okNav.reqs[0]!.url.toLowerCase().includes(addr.toLowerCase().slice(2)));
+    eq('tp privacy Proof of Stock url is chain + lowercased address', okPos.reqs.map((r) => r.url),
+      [`${tp.PROOF_OF_STOCK_VERIFY_URL}?chain=base&address=${addr.toLowerCase()}`]);
+    const all = [...okNav.reqs, ...okPos.reqs].map((r) => r.url + JSON.stringify(Object.keys(r.init))).join(' ');
+    check('tp privacy extra caller fields never sent', !/1111111111|1000|buy|rpc\.example/.test(all), all);
+  }
+
+  // m3: the board row is found by address only, never by a symbol a caller (or an impostor) carries.
+  {
+    const { fetch } = served(golden.stockguard.cases[0].response);
+    const got = await tp.stockGuardNav({ chainId: 8453, address: '0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee', symbol: 'AAPLc', fetch } as any);
+    eq('tp no symbol fallback (impostor never gets the real NAV)', [got.status, got.symbol, got.navUsd, got.premiumBps], ['no_nav', null, null, null]);
+  }
+
+  // m4: no cache; a failure is not remembered.
+  {
+    let n = 0; let up = false;
+    const flaky = async () => { n++; return up ? { status: 200, text: async () => JSON.stringify(golden.stockguard.cases[0].response.body) } : { status: 503, text: async () => '{}' }; };
+    const o = { chainId: 8453, address: '0xb200000000000000000000C2e324d24d7eEcd1fb', fetch: flaky };
+    const a = await tp.stockGuardNav(o); up = true; const b = await tp.stockGuardNav(o);
+    eq('tp no cache (503 then ok -> unavailable then ok, 2 requests)', [a.status, b.status, n], ['unavailable', 'ok', 2]);
+  }
+
+  // m5: the exact set of keys; nothing of the provider row is passed through.
+  {
+    const { fetch } = served(golden.stockguard.cases[0].response);
+    const nav = await tp.stockGuardNav({ chainId: 8453, address: '0xb200000000000000000000C2e324d24d7eEcd1fb', fetch });
+    eq('tp exact NAV keys', Object.keys(nav).sort(), ['basisUnverified', 'chainId', 'checkedAt', 'headline', 'label', 'navUsd', 'note',
+      'premiumBps', 'provider', 'providerDisclaimer', 'providerUrl', 'status', 'symbol'].sort());
+    eq('tp NAV checkedAt is the board time', nav.checkedAt, new Date(golden.stockguard.cases[0].response.body.generatedAt).toISOString());
+    const pos = served(golden.proofofstock.cases[0].response);
+    const iss = await tp.proofOfStockIssuer({ chainId: 8453, address: '0xb200000000000000000000C2e324d24d7eEcd1fb', fetch: pos.fetch });
+    eq('tp exact issuer keys', Object.keys(iss).sort(), ['chain', 'chainId', 'checkedAt', 'headline', 'imitatesSymbol', 'issuer', 'label',
+      'listedAddress', 'note', 'provider', 'providerUrl', 'status', 'symbol'].sort());
+    check('tp headlines never say fake', [nav.headline, iss.headline].every((h) => !/fake|scam/i.test(h)));
+  }
+
+  // Never throws: hostile and broken shapes all become unavailable (or no_nav), never an exception.
+  {
+    const board = golden.stockguard.cases[0].response.body;
+    const shapes: [string, () => Promise<any>][] = [
+      ['null', async () => ({ status: 200, text: async () => 'null' })],
+      ['array', async () => ({ status: 200, text: async () => '[]' })],
+      ['rows not array', async () => ({ status: 200, text: async () => '{"rows":"x"}' })],
+      ['text() throws', async () => ({ status: 200, text: async () => { throw new Error('boom'); } })],
+      ['redirected', async () => ({ status: 200, redirected: true, text: async () => JSON.stringify(board) })],
+      ['body over 2 MB', async () => ({ status: 200, text: async () => ' '.repeat(2_000_001) })],
+      ['status 301', async () => ({ status: 301, text: async () => JSON.stringify(board) })],
+      ['fetch returns null', async () => null],
+    ];
+    for (const [name, f] of shapes) {
+      let nav: any, iss: any, threw = false;
+      try {
+        nav = await tp.stockGuardNav({ chainId: 8453, address: '0xb200000000000000000000C2e324d24d7eEcd1fb', fetch: f as any });
+        iss = await tp.proofOfStockIssuer({ chainId: 8453, address: '0xb200000000000000000000C2e324d24d7eEcd1fb', fetch: f as any });
+      } catch { threw = true; }
+      eq(`tp never throws: ${name}`, [threw, nav?.status, iss?.status], [false, 'unavailable', 'unavailable']);
+    }
+    // Rows with hostile values: a NaN/string NAV is no_nav; a bad generatedAt only drops checkedAt.
+    const hostile = { ...board, generatedAt: 1e300, rows: [{ address: '0xb200000000000000000000C2e324d24d7eEcd1fb', symbol: 'AAPLc', navUsd: 'NaN' }, 7, null] };
+    const h = await tp.stockGuardNav({ chainId: 8453, address: '0xb200000000000000000000C2e324d24d7eEcd1fb', fetch: async () => ({ status: 200, text: async () => JSON.stringify(hostile) }) });
+    eq('tp hostile row: string NAV is no_nav, bad time is null', [h.status, h.symbol, h.navUsd, h.checkedAt], ['no_nav', 'AAPLc', null, null]);
+    const listedOdd = await tp.proofOfStockIssuer({ chainId: 8453, address: '0xb200000000000000000000C2e324d24d7eEcd1fb', fetch: async () => ({ status: 200, text: async () => '{"listed":"yes"}' }) });
+    eq('tp issuer: non-boolean listed is unavailable', listedOdd.status, 'unavailable');
+    const saved = (globalThis as any).fetch;
+    try {
+      (globalThis as any).fetch = undefined;
+      const r = await tp.stockGuardNav({ chainId: 8453, address: '0xb200000000000000000000C2e324d24d7eEcd1fb' });
+      eq('tp no fetch available -> unavailable', r.status, 'unavailable');
+    } finally { (globalThis as any).fetch = saved; }
+  }
+
+  // Timeout: one deadline for headers and body; a slow-but-in-time answer still counts.
+  {
+    const body = JSON.stringify(golden.stockguard.cases[0].response.body);
+    const o = { chainId: 8453, address: '0xb200000000000000000000C2e324d24d7eEcd1fb' };
+    let aborted = false;
+    const t0 = Date.now();
+    const hang = await tp.stockGuardNav({ ...o, timeoutMs: 50, fetch: async (_u, init) => { init.signal.addEventListener('abort', () => { aborted = true; }); return never; } });
+    eq('tp timeout: hanging fetch -> unavailable, aborted, < 1 s', [hang.status, aborted, Date.now() - t0 < 1000], ['unavailable', true, true]);
+    const bodyHang = await tp.stockGuardNav({ ...o, timeoutMs: 50, fetch: async () => ({ status: 200, text: () => never }) });
+    eq('tp timeout: headers in time, body hangs -> unavailable', bodyHang.status, 'unavailable');
+    const slow = await tp.stockGuardNav({ ...o, timeoutMs: 2000, fetch: async () => { await new Promise((r) => setTimeout(r, 20)); return { status: 200, text: async () => body }; } });
+    eq('tp timeout: 20 ms answer inside a 2 s deadline -> ok', slow.status, 'ok');
+    eq('tp default timeout is 4000 ms', tp.THIRD_PARTY_TIMEOUT_MS, 4000);
+  }
+
+  // Independence: one provider failing never changes the other.
+  {
+    const f = async (url: string) => url.startsWith(tp.STOCKGUARD_BOARD_URL)
+      ? { status: 503, text: async () => '{}' }
+      : { status: 200, text: async () => JSON.stringify(golden.proofofstock.cases[0].response.body) };
+    const s = await tp.thirdPartySignals({ chainId: 8453, address: '0xb200000000000000000000C2e324d24d7eEcd1fb', fetch: f });
+    eq('tp signals independent (nav unavailable, issuer listed)', [s.stockguard.status, s.proofofstock.status, s.chainId], ['unavailable', 'listed', 8453]);
+  }
+
+  // navGapBps: agrees with StockGuard's own premium within 1 bp; half away from zero; null when not meaningful.
+  {
+    for (const c of golden.stockguard.cases.slice(0, 1)) {
+      for (const r of c.response.body.rows.filter((x: any) => typeof x.navUsd === 'number' && typeof x.dexUsd === 'number' && typeof x.premiumBps === 'number' && !x.flags.includes('NAV_BASIS_UNVERIFIED'))) {
+        const g = tp.navGapBps(r.dexUsd, r.navUsd)!;
+        check(`tp navGapBps ~ provider premiumBps ${r.symbol}`, Math.abs(g - r.premiumBps) <= 1, `${g} vs ${r.premiumBps}`);
+      }
+    }
+    // x = (p/nav - 1) * 1e4 is exactly -9999.5 here: half away from zero gives -10000 (Math.round would give -9999).
+    eq('tp navGapBps rounds half away from zero (exact -9999.5)', tp.navGapBps(0.000049999999999994466, 1), -10000);
+    eq('tp navGapBps +/-', [tp.navGapBps(101, 100), tp.navGapBps(99, 100), tp.navGapBps(100.004, 100), tp.navGapBps(99.996, 100)], [100, -100, 0, 0]);
+    check('tp navGapBps never returns -0', Object.is(tp.navGapBps(99.996, 100), 0));
+    eq('tp navGapBps null on bad numbers', [0, -1, NaN, Infinity].map((n) => [tp.navGapBps(1, n), tp.navGapBps(n, 1)]).flat(), Array(8).fill(null));
+    const { fetch } = served(golden.stockguard.cases[0].response);
+    const ok = await tp.stockGuardNav({ chainId: 8453, address: '0xb200000000000000000000C2e324d24d7eEcd1fb', fetch });
+    eq('tp navGapBps from an ok signal', tp.navGapBps(354.17, ok), tp.navGapBps(354.17, 353.12603711));
+    eq('tp navGapBps null for a non-ok or unverified signal',
+      [tp.navGapBps(354.17, { ...ok, status: 'market_closed' }), tp.navGapBps(354.17, { ...ok, basisUnverified: true }), tp.navGapBps(354.17, null)], [null, null, null]);
+  }
+
+  // m1: quote() never touches a third party. Same quote JSON and verdict whether the providers are
+  // reachable, failing or hanging, and no fetch at all while quote() runs.
+  {
+    const realNow = Date.now; const realFetch = (globalThis as any).fetch;
+    let tripped = 0;
+    const quoteJson = async () => {
+      const { provider } = mockProvider();
+      const blaze = new BlazePhoenix({ rpc: { base: provider }, registry: { mode: 'embedded' }, cacheTtlMs: 0 });
+      Date.now = () => 1_796_058_779_855;
+      (globalThis as any).fetch = async () => { tripped++; throw new Error('tripwire'); };
+      try {
+        const q = await blaze.quote({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amount: '1' });
+        return JSON.stringify(toJSON(q)) + '|' + phoenixCheck(q.preview, q.tokenIn, q.tokenOut).verdict;
+      } finally { Date.now = realNow; (globalThis as any).fetch = realFetch; }
+    };
+    const o = { chainId: 8453, address: '0xb200000000000000000000C2e324d24d7eEcd1fb' };
+    const base = await quoteJson();
+    await tp.thirdPartySignals({ ...o, fetch: served(golden.stockguard.cases[0].response).fetch });
+    const afterOk = await quoteJson();
+    await tp.thirdPartySignals({ ...o, fetch: async () => { throw new TypeError('down'); } });
+    const afterFail = await quoteJson();
+    await tp.thirdPartySignals({ ...o, timeoutMs: 20, fetch: async () => never });
+    const afterHang = await quoteJson();
+    check('tp quote byte-identical (ok / failing / hanging providers)', [afterOk, afterFail, afterHang].every((x) => x === base));
+    check('tp quote carries no third-party field', !/stockguard|proofofstock|thirdParty|navUsd/i.test(base));
+    eq('tp no fetch during quote', tripped, 0);
   }
 }
 

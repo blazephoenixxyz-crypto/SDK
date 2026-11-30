@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.9.0 — Phoenix Check: execution cross-check
+## 1.9.0 — Phoenix Check: execution cross-check; optional third-party signals
 
 - Every quote and swap also reads the Quoter's dry-run of the same request (`previewPlanExact`)
   in the same block, on your RPC. `checks.execution` compares it with the fast preview: no fill
@@ -18,6 +18,22 @@
   ABI decoder ignores trailing calldata: the swap settles identically with or without it
   (eth_call on Base, block 62703300: same amountOut). Approvals and other chains are unchanged.
 - `new BlazePhoenix({ attribution: false })` turns it off.
+
+### Optional third-party signals: StockGuard NAV reference and Proof of Stock issuer check
+
+- New opt-in functions `stockGuardNav`, `proofOfStockIssuer`, `thirdPartySignals` and `navGapBps`
+  (also `THIRD_PARTY_LABEL`, `THIRD_PARTY_NOTE`). Nothing calls them for you: `quote`, `buildSwap`
+  and the Phoenix Check never request them and are byte-identical whether the providers answer,
+  fail or hang (a test pins it, with a `fetch` tripwire around `quote()`).
+- They never throw: network errors, timeouts (one 4 s deadline for headers and body), HTTP errors
+  and unexpected shapes are `status: 'unavailable'`. No cache, no headers, nothing about the caller
+  in the request; StockGuard gets one fixed URL and the row is found by address locally. Fields
+  are copied one by one, so the providers' grades and recommended actions never pass through.
+- `navGapBps` rounds half away from zero; other BlazePhoenix clients round the same way.
+- A golden fixture (`test/fixtures/thirdparty-golden.json`, 28 cases) is byte-identical across
+  the BlazePhoenix SDK, MCP and Hermes plugin. The "no shipped RPC" test admits the two provider
+  hosts in `src/thirdParty.ts` only.
+- `CITATION.cff` brought up to date (it still said 1.5.0).
 
 ## 1.8.1 — findToken: tokens the pre-filter cannot measure are read
 

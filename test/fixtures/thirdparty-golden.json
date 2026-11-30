@@ -1,0 +1,1611 @@
+{
+ "version": 1,
+ "generated": "2026-11-30",
+ "note": "Golden parity fixture for the optional third-party signals. Byte-identical in every repo; do not edit in one repo only.",
+ "common": {
+  "label": "Third-party service",
+  "note": "Third-party services are run by their own teams, not by BlazePhoenix. BlazePhoenix is not responsible for their data, availability or results.",
+  "providers": {
+   "stockguard": {
+    "name": "StockGuard",
+    "url": "https://stockguard.dev"
+   },
+   "proofofstock": {
+    "name": "Proof of Stock",
+    "url": "https://proofofstock.com"
+   }
+  },
+  "forbiddenOutputKeys": [
+   "recommendedAction",
+   "alertable",
+   "notAlertableReasons",
+   "onchain",
+   "grade"
+  ],
+  "forbiddenRequestSubstrings": [
+   "wallet",
+   "amount",
+   "side",
+   "rpc",
+   "from=",
+   "account"
+  ]
+ },
+ "stockguard": {
+  "cases": [
+   {
+    "name": "nav_ok",
+    "input": {
+     "chainId": 8453,
+     "address": "0xb200000000000000000000c2e324d24d7eecd1fb"
+    },
+    "response": {
+     "status": 200,
+     "body": {
+      "version": 1,
+      "generatedAt": 1796058779855,
+      "marketClosed": false,
+      "ageSec": 5,
+      "stale": false,
+      "disclaimer": "Market-integrity data only. Not trading or investment advice. Coinbase tokenized stocks are not offered to US persons.",
+      "rows": [
+       {
+        "symbol": "AAPLc",
+        "name": "Apple Inc.",
+        "address": "0xb200000000000000000000C2e324d24d7eEcd1fb",
+        "multiplier": 1.0005003893019802,
+        "totalSupply": 5958.19360336,
+        "navUsd": 353.12603711,
+        "navUpdatedAt": "2026-11-30T16:38:48Z",
+        "dexUsd": 354.17,
+        "liquidityUsd": 363656.54,
+        "volume24hUsd": 8110702.55,
+        "dexId": "aero",
+        "pairUrl": "https://dexscreener.com/base/0xf5fcb9cdafce67d50afef298f88e709d2b946ba6",
+        "status": "OK",
+        "depegBps": 29,
+        "premiumBps": 29,
+        "grade": "A",
+        "flags": [],
+        "recommendedAction": "SAFE_TO_MONITOR",
+        "alertable": true,
+        "notAlertableReasons": [],
+        "onchain": {
+         "breakerActive": false,
+         "lastDepegBps": 6,
+         "triggeredAt": 1795898174
+        }
+       },
+       {
+        "symbol": "SNDKc",
+        "name": "Sandisk Corporation",
+        "address": "0xb200000000000000000000397293Cb8cda9a10c5",
+        "multiplier": 8,
+        "totalSupply": 2999.28853669,
+        "navUsd": 718.1168,
+        "navUpdatedAt": "2026-11-30T16:59:39Z",
+        "dexUsd": 716.13,
+        "liquidityUsd": 1242371.88,
+        "volume24hUsd": 27503015.79,
+        "dexId": "aero",
+        "pairUrl": "https://dexscreener.com/base/0x2836e062a3fe75943a7f4a552e2365b98e414e75",
+        "status": "OK",
+        "depegBps": 27,
+        "premiumBps": -27,
+        "grade": "A",
+        "flags": [
+         "NAV_BASIS_UNVERIFIED"
+        ],
+        "recommendedAction": "SAFE_TO_MONITOR",
+        "alertable": false,
+        "notAlertableReasons": [
+         "NAV_BASIS_UNVERIFIED"
+        ],
+        "onchain": null
+       },
+       {
+        "symbol": "TSLAc",
+        "name": "Tesla Inc.",
+        "address": "0xb2000000000000000000001e800a7f5189430cD0",
+        "multiplier": 1,
+        "totalSupply": 6328.18973221,
+        "navUsd": 407.73365,
+        "navUpdatedAt": "2026-11-30T15:01:30Z",
+        "dexUsd": 407.076,
+        "liquidityUsd": 44368.99,
+        "volume24hUsd": 14232.45,
+        "dexId": "uniswap",
+        "pairUrl": "https://dexscreener.com/base/0x342af3dc58e331704cd79b187098e43cc7bf76b7938e3bf63aa1b2f3b2d9e965",
+        "status": "OK",
+        "depegBps": 16,
+        "premiumBps": -16,
+        "grade": "A",
+        "flags": [
+         "THIN_DEX_LIQUIDITY_UNDER_50K"
+        ],
+        "recommendedAction": "SAFE_TO_MONITOR",
+        "alertable": true,
+        "notAlertableReasons": [],
+        "onchain": null
+       },
+       {
+        "symbol": "AALc",
+        "name": "American Airlines Group Inc.",
+        "address": "0xB2000000000000000000004FeB8D277Dd14b08Bb",
+        "multiplier": 1,
+        "totalSupply": 1990,
+        "navUsd": null,
+        "navUpdatedAt": null,
+        "dexUsd": null,
+        "liquidityUsd": null,
+        "volume24hUsd": null,
+        "dexId": null,
+        "pairUrl": null,
+        "status": "NO_NAV",
+        "depegBps": null,
+        "premiumBps": null,
+        "grade": null,
+        "flags": [],
+        "recommendedAction": null,
+        "alertable": false,
+        "notAlertableReasons": [
+         "no NAV published"
+        ],
+        "onchain": null
+       }
+      ]
+     }
+    },
+    "expect": {
+     "status": "ok",
+     "symbol": "AAPLc",
+     "navUsd": 353.12603711,
+     "premiumBps": 29,
+     "basisUnverified": false
+    },
+    "expectRequest": {
+     "url": "https://stockguard.dev/api/board?client=blazephoenix"
+    }
+   },
+   {
+    "name": "nav_basis_unverified",
+    "input": {
+     "chainId": 8453,
+     "address": "0xb200000000000000000000397293Cb8cda9a10c5"
+    },
+    "response": {
+     "status": 200,
+     "body": {
+      "version": 1,
+      "generatedAt": 1796058779855,
+      "marketClosed": false,
+      "ageSec": 5,
+      "stale": false,
+      "disclaimer": "Market-integrity data only. Not trading or investment advice. Coinbase tokenized stocks are not offered to US persons.",
+      "rows": [
+       {
+        "symbol": "AAPLc",
+        "name": "Apple Inc.",
+        "address": "0xb200000000000000000000C2e324d24d7eEcd1fb",
+        "multiplier": 1.0005003893019802,
+        "totalSupply": 5958.19360336,
+        "navUsd": 353.12603711,
+        "navUpdatedAt": "2026-11-30T16:38:48Z",
+        "dexUsd": 354.17,
+        "liquidityUsd": 363656.54,
+        "volume24hUsd": 8110702.55,
+        "dexId": "aero",
+        "pairUrl": "https://dexscreener.com/base/0xf5fcb9cdafce67d50afef298f88e709d2b946ba6",
+        "status": "OK",
+        "depegBps": 29,
+        "premiumBps": 29,
+        "grade": "A",
+        "flags": [],
+        "recommendedAction": "SAFE_TO_MONITOR",
+        "alertable": true,
+        "notAlertableReasons": [],
+        "onchain": {
+         "breakerActive": false,
+         "lastDepegBps": 6,
+         "triggeredAt": 1795898174
+        }
+       },
+       {
+        "symbol": "SNDKc",
+        "name": "Sandisk Corporation",
+        "address": "0xb200000000000000000000397293Cb8cda9a10c5",
+        "multiplier": 8,
+        "totalSupply": 2999.28853669,
+        "navUsd": 718.1168,
+        "navUpdatedAt": "2026-11-30T16:59:39Z",
+        "dexUsd": 716.13,
+        "liquidityUsd": 1242371.88,
+        "volume24hUsd": 27503015.79,
+        "dexId": "aero",
+        "pairUrl": "https://dexscreener.com/base/0x2836e062a3fe75943a7f4a552e2365b98e414e75",
+        "status": "OK",
+        "depegBps": 27,
+        "premiumBps": -27,
+        "grade": "A",
+        "flags": [
+         "NAV_BASIS_UNVERIFIED"
+        ],
+        "recommendedAction": "SAFE_TO_MONITOR",
+        "alertable": false,
+        "notAlertableReasons": [
+         "NAV_BASIS_UNVERIFIED"
+        ],
+        "onchain": null
+       },
+       {
+        "symbol": "TSLAc",
+        "name": "Tesla Inc.",
+        "address": "0xb2000000000000000000001e800a7f5189430cD0",
+        "multiplier": 1,
+        "totalSupply": 6328.18973221,
+        "navUsd": 407.73365,
+        "navUpdatedAt": "2026-11-30T15:01:30Z",
+        "dexUsd": 407.076,
+        "liquidityUsd": 44368.99,
+        "volume24hUsd": 14232.45,
+        "dexId": "uniswap",
+        "pairUrl": "https://dexscreener.com/base/0x342af3dc58e331704cd79b187098e43cc7bf76b7938e3bf63aa1b2f3b2d9e965",
+        "status": "OK",
+        "depegBps": 16,
+        "premiumBps": -16,
+        "grade": "A",
+        "flags": [
+         "THIN_DEX_LIQUIDITY_UNDER_50K"
+        ],
+        "recommendedAction": "SAFE_TO_MONITOR",
+        "alertable": true,
+        "notAlertableReasons": [],
+        "onchain": null
+       },
+       {
+        "symbol": "AALc",
+        "name": "American Airlines Group Inc.",
+        "address": "0xB2000000000000000000004FeB8D277Dd14b08Bb",
+        "multiplier": 1,
+        "totalSupply": 1990,
+        "navUsd": null,
+        "navUpdatedAt": null,
+        "dexUsd": null,
+        "liquidityUsd": null,
+        "volume24hUsd": null,
+        "dexId": null,
+        "pairUrl": null,
+        "status": "NO_NAV",
+        "depegBps": null,
+        "premiumBps": null,
+        "grade": null,
+        "flags": [],
+        "recommendedAction": null,
+        "alertable": false,
+        "notAlertableReasons": [
+         "no NAV published"
+        ],
+        "onchain": null
+       }
+      ]
+     }
+    },
+    "expect": {
+     "status": "ok",
+     "symbol": "SNDKc",
+     "premiumBps": -27,
+     "basisUnverified": true
+    }
+   },
+   {
+    "name": "nav_no_nav_row",
+    "input": {
+     "chainId": 8453,
+     "address": "0xB2000000000000000000004FeB8D277Dd14b08Bb"
+    },
+    "response": {
+     "status": 200,
+     "body": {
+      "version": 1,
+      "generatedAt": 1796058779855,
+      "marketClosed": false,
+      "ageSec": 5,
+      "stale": false,
+      "disclaimer": "Market-integrity data only. Not trading or investment advice. Coinbase tokenized stocks are not offered to US persons.",
+      "rows": [
+       {
+        "symbol": "AAPLc",
+        "name": "Apple Inc.",
+        "address": "0xb200000000000000000000C2e324d24d7eEcd1fb",
+        "multiplier": 1.0005003893019802,
+        "totalSupply": 5958.19360336,
+        "navUsd": 353.12603711,
+        "navUpdatedAt": "2026-11-30T16:38:48Z",
+        "dexUsd": 354.17,
+        "liquidityUsd": 363656.54,
+        "volume24hUsd": 8110702.55,
+        "dexId": "aero",
+        "pairUrl": "https://dexscreener.com/base/0xf5fcb9cdafce67d50afef298f88e709d2b946ba6",
+        "status": "OK",
+        "depegBps": 29,
+        "premiumBps": 29,
+        "grade": "A",
+        "flags": [],
+        "recommendedAction": "SAFE_TO_MONITOR",
+        "alertable": true,
+        "notAlertableReasons": [],
+        "onchain": {
+         "breakerActive": false,
+         "lastDepegBps": 6,
+         "triggeredAt": 1795898174
+        }
+       },
+       {
+        "symbol": "SNDKc",
+        "name": "Sandisk Corporation",
+        "address": "0xb200000000000000000000397293Cb8cda9a10c5",
+        "multiplier": 8,
+        "totalSupply": 2999.28853669,
+        "navUsd": 718.1168,
+        "navUpdatedAt": "2026-11-30T16:59:39Z",
+        "dexUsd": 716.13,
+        "liquidityUsd": 1242371.88,
+        "volume24hUsd": 27503015.79,
+        "dexId": "aero",
+        "pairUrl": "https://dexscreener.com/base/0x2836e062a3fe75943a7f4a552e2365b98e414e75",
+        "status": "OK",
+        "depegBps": 27,
+        "premiumBps": -27,
+        "grade": "A",
+        "flags": [
+         "NAV_BASIS_UNVERIFIED"
+        ],
+        "recommendedAction": "SAFE_TO_MONITOR",
+        "alertable": false,
+        "notAlertableReasons": [
+         "NAV_BASIS_UNVERIFIED"
+        ],
+        "onchain": null
+       },
+       {
+        "symbol": "TSLAc",
+        "name": "Tesla Inc.",
+        "address": "0xb2000000000000000000001e800a7f5189430cD0",
+        "multiplier": 1,
+        "totalSupply": 6328.18973221,
+        "navUsd": 407.73365,
+        "navUpdatedAt": "2026-11-30T15:01:30Z",
+        "dexUsd": 407.076,
+        "liquidityUsd": 44368.99,
+        "volume24hUsd": 14232.45,
+        "dexId": "uniswap",
+        "pairUrl": "https://dexscreener.com/base/0x342af3dc58e331704cd79b187098e43cc7bf76b7938e3bf63aa1b2f3b2d9e965",
+        "status": "OK",
+        "depegBps": 16,
+        "premiumBps": -16,
+        "grade": "A",
+        "flags": [
+         "THIN_DEX_LIQUIDITY_UNDER_50K"
+        ],
+        "recommendedAction": "SAFE_TO_MONITOR",
+        "alertable": true,
+        "notAlertableReasons": [],
+        "onchain": null
+       },
+       {
+        "symbol": "AALc",
+        "name": "American Airlines Group Inc.",
+        "address": "0xB2000000000000000000004FeB8D277Dd14b08Bb",
+        "multiplier": 1,
+        "totalSupply": 1990,
+        "navUsd": null,
+        "navUpdatedAt": null,
+        "dexUsd": null,
+        "liquidityUsd": null,
+        "volume24hUsd": null,
+        "dexId": null,
+        "pairUrl": null,
+        "status": "NO_NAV",
+        "depegBps": null,
+        "premiumBps": null,
+        "grade": null,
+        "flags": [],
+        "recommendedAction": null,
+        "alertable": false,
+        "notAlertableReasons": [
+         "no NAV published"
+        ],
+        "onchain": null
+       }
+      ]
+     }
+    },
+    "expect": {
+     "status": "no_nav",
+     "navUsd": null,
+     "premiumBps": null
+    }
+   },
+   {
+    "name": "nav_impostor_address_not_on_board",
+    "input": {
+     "chainId": 8453,
+     "address": "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+    },
+    "response": {
+     "status": 200,
+     "body": {
+      "version": 1,
+      "generatedAt": 1796058779855,
+      "marketClosed": false,
+      "ageSec": 5,
+      "stale": false,
+      "disclaimer": "Market-integrity data only. Not trading or investment advice. Coinbase tokenized stocks are not offered to US persons.",
+      "rows": [
+       {
+        "symbol": "AAPLc",
+        "name": "Apple Inc.",
+        "address": "0xb200000000000000000000C2e324d24d7eEcd1fb",
+        "multiplier": 1.0005003893019802,
+        "totalSupply": 5958.19360336,
+        "navUsd": 353.12603711,
+        "navUpdatedAt": "2026-11-30T16:38:48Z",
+        "dexUsd": 354.17,
+        "liquidityUsd": 363656.54,
+        "volume24hUsd": 8110702.55,
+        "dexId": "aero",
+        "pairUrl": "https://dexscreener.com/base/0xf5fcb9cdafce67d50afef298f88e709d2b946ba6",
+        "status": "OK",
+        "depegBps": 29,
+        "premiumBps": 29,
+        "grade": "A",
+        "flags": [],
+        "recommendedAction": "SAFE_TO_MONITOR",
+        "alertable": true,
+        "notAlertableReasons": [],
+        "onchain": {
+         "breakerActive": false,
+         "lastDepegBps": 6,
+         "triggeredAt": 1795898174
+        }
+       },
+       {
+        "symbol": "SNDKc",
+        "name": "Sandisk Corporation",
+        "address": "0xb200000000000000000000397293Cb8cda9a10c5",
+        "multiplier": 8,
+        "totalSupply": 2999.28853669,
+        "navUsd": 718.1168,
+        "navUpdatedAt": "2026-11-30T16:59:39Z",
+        "dexUsd": 716.13,
+        "liquidityUsd": 1242371.88,
+        "volume24hUsd": 27503015.79,
+        "dexId": "aero",
+        "pairUrl": "https://dexscreener.com/base/0x2836e062a3fe75943a7f4a552e2365b98e414e75",
+        "status": "OK",
+        "depegBps": 27,
+        "premiumBps": -27,
+        "grade": "A",
+        "flags": [
+         "NAV_BASIS_UNVERIFIED"
+        ],
+        "recommendedAction": "SAFE_TO_MONITOR",
+        "alertable": false,
+        "notAlertableReasons": [
+         "NAV_BASIS_UNVERIFIED"
+        ],
+        "onchain": null
+       },
+       {
+        "symbol": "TSLAc",
+        "name": "Tesla Inc.",
+        "address": "0xb2000000000000000000001e800a7f5189430cD0",
+        "multiplier": 1,
+        "totalSupply": 6328.18973221,
+        "navUsd": 407.73365,
+        "navUpdatedAt": "2026-11-30T15:01:30Z",
+        "dexUsd": 407.076,
+        "liquidityUsd": 44368.99,
+        "volume24hUsd": 14232.45,
+        "dexId": "uniswap",
+        "pairUrl": "https://dexscreener.com/base/0x342af3dc58e331704cd79b187098e43cc7bf76b7938e3bf63aa1b2f3b2d9e965",
+        "status": "OK",
+        "depegBps": 16,
+        "premiumBps": -16,
+        "grade": "A",
+        "flags": [
+         "THIN_DEX_LIQUIDITY_UNDER_50K"
+        ],
+        "recommendedAction": "SAFE_TO_MONITOR",
+        "alertable": true,
+        "notAlertableReasons": [],
+        "onchain": null
+       },
+       {
+        "symbol": "AALc",
+        "name": "American Airlines Group Inc.",
+        "address": "0xB2000000000000000000004FeB8D277Dd14b08Bb",
+        "multiplier": 1,
+        "totalSupply": 1990,
+        "navUsd": null,
+        "navUpdatedAt": null,
+        "dexUsd": null,
+        "liquidityUsd": null,
+        "volume24hUsd": null,
+        "dexId": null,
+        "pairUrl": null,
+        "status": "NO_NAV",
+        "depegBps": null,
+        "premiumBps": null,
+        "grade": null,
+        "flags": [],
+        "recommendedAction": null,
+        "alertable": false,
+        "notAlertableReasons": [
+         "no NAV published"
+        ],
+        "onchain": null
+       }
+      ]
+     }
+    },
+    "expect": {
+     "status": "no_nav",
+     "symbol": null,
+     "navUsd": null,
+     "premiumBps": null
+    }
+   },
+   {
+    "name": "nav_market_closed_board",
+    "input": {
+     "chainId": 8453,
+     "address": "0xb200000000000000000000C2e324d24d7eEcd1fb"
+    },
+    "response": {
+     "status": 200,
+     "body": {
+      "version": 1,
+      "generatedAt": 1796058779855,
+      "marketClosed": true,
+      "ageSec": 5,
+      "stale": false,
+      "disclaimer": "Market-integrity data only. Not trading or investment advice. Coinbase tokenized stocks are not offered to US persons.",
+      "rows": [
+       {
+        "symbol": "AAPLc",
+        "name": "Apple Inc.",
+        "address": "0xb200000000000000000000C2e324d24d7eEcd1fb",
+        "multiplier": 1.0005003893019802,
+        "totalSupply": 5958.19360336,
+        "navUsd": 353.12603711,
+        "navUpdatedAt": "2026-11-30T16:38:48Z",
+        "dexUsd": 354.17,
+        "liquidityUsd": 363656.54,
+        "volume24hUsd": 8110702.55,
+        "dexId": "aero",
+        "pairUrl": "https://dexscreener.com/base/0xf5fcb9cdafce67d50afef298f88e709d2b946ba6",
+        "status": "OK",
+        "depegBps": 29,
+        "premiumBps": 29,
+        "grade": "A",
+        "flags": [],
+        "recommendedAction": "SAFE_TO_MONITOR",
+        "alertable": true,
+        "notAlertableReasons": [],
+        "onchain": {
+         "breakerActive": false,
+         "lastDepegBps": 6,
+         "triggeredAt": 1795898174
+        }
+       },
+       {
+        "symbol": "SNDKc",
+        "name": "Sandisk Corporation",
+        "address": "0xb200000000000000000000397293Cb8cda9a10c5",
+        "multiplier": 8,
+        "totalSupply": 2999.28853669,
+        "navUsd": 718.1168,
+        "navUpdatedAt": "2026-11-30T16:59:39Z",
+        "dexUsd": 716.13,
+        "liquidityUsd": 1242371.88,
+        "volume24hUsd": 27503015.79,
+        "dexId": "aero",
+        "pairUrl": "https://dexscreener.com/base/0x2836e062a3fe75943a7f4a552e2365b98e414e75",
+        "status": "OK",
+        "depegBps": 27,
+        "premiumBps": -27,
+        "grade": "A",
+        "flags": [
+         "NAV_BASIS_UNVERIFIED"
+        ],
+        "recommendedAction": "SAFE_TO_MONITOR",
+        "alertable": false,
+        "notAlertableReasons": [
+         "NAV_BASIS_UNVERIFIED"
+        ],
+        "onchain": null
+       },
+       {
+        "symbol": "TSLAc",
+        "name": "Tesla Inc.",
+        "address": "0xb2000000000000000000001e800a7f5189430cD0",
+        "multiplier": 1,
+        "totalSupply": 6328.18973221,
+        "navUsd": 407.73365,
+        "navUpdatedAt": "2026-11-30T15:01:30Z",
+        "dexUsd": 407.076,
+        "liquidityUsd": 44368.99,
+        "volume24hUsd": 14232.45,
+        "dexId": "uniswap",
+        "pairUrl": "https://dexscreener.com/base/0x342af3dc58e331704cd79b187098e43cc7bf76b7938e3bf63aa1b2f3b2d9e965",
+        "status": "OK",
+        "depegBps": 16,
+        "premiumBps": -16,
+        "grade": "A",
+        "flags": [
+         "THIN_DEX_LIQUIDITY_UNDER_50K"
+        ],
+        "recommendedAction": "SAFE_TO_MONITOR",
+        "alertable": true,
+        "notAlertableReasons": [],
+        "onchain": null
+       },
+       {
+        "symbol": "AALc",
+        "name": "American Airlines Group Inc.",
+        "address": "0xB2000000000000000000004FeB8D277Dd14b08Bb",
+        "multiplier": 1,
+        "totalSupply": 1990,
+        "navUsd": null,
+        "navUpdatedAt": null,
+        "dexUsd": null,
+        "liquidityUsd": null,
+        "volume24hUsd": null,
+        "dexId": null,
+        "pairUrl": null,
+        "status": "NO_NAV",
+        "depegBps": null,
+        "premiumBps": null,
+        "grade": null,
+        "flags": [],
+        "recommendedAction": null,
+        "alertable": false,
+        "notAlertableReasons": [
+         "no NAV published"
+        ],
+        "onchain": null
+       }
+      ]
+     }
+    },
+    "expect": {
+     "status": "market_closed",
+     "symbol": "AAPLc",
+     "navUsd": 353.12603711
+    }
+   },
+   {
+    "name": "nav_market_closed_flag",
+    "input": {
+     "chainId": 8453,
+     "address": "0xb200000000000000000000C2e324d24d7eEcd1fb"
+    },
+    "response": {
+     "status": 200,
+     "body": {
+      "version": 1,
+      "generatedAt": 1796058779855,
+      "marketClosed": false,
+      "ageSec": 5,
+      "stale": false,
+      "disclaimer": "Market-integrity data only. Not trading or investment advice. Coinbase tokenized stocks are not offered to US persons.",
+      "rows": [
+       {
+        "symbol": "AAPLc",
+        "name": "Apple Inc.",
+        "address": "0xb200000000000000000000C2e324d24d7eEcd1fb",
+        "multiplier": 1.0005003893019802,
+        "totalSupply": 5958.19360336,
+        "navUsd": 353.12603711,
+        "navUpdatedAt": "2026-11-30T16:38:48Z",
+        "dexUsd": 354.17,
+        "liquidityUsd": 363656.54,
+        "volume24hUsd": 8110702.55,
+        "dexId": "aero",
+        "pairUrl": "https://dexscreener.com/base/0xf5fcb9cdafce67d50afef298f88e709d2b946ba6",
+        "status": "OK",
+        "depegBps": 29,
+        "premiumBps": 29,
+        "grade": "A",
+        "flags": [
+         "US_AFTER_HOURS_OR_WEEKEND"
+        ],
+        "recommendedAction": "SAFE_TO_MONITOR",
+        "alertable": true,
+        "notAlertableReasons": [],
+        "onchain": {
+         "breakerActive": false,
+         "lastDepegBps": 6,
+         "triggeredAt": 1795898174
+        }
+       },
+       {
+        "symbol": "SNDKc",
+        "name": "Sandisk Corporation",
+        "address": "0xb200000000000000000000397293Cb8cda9a10c5",
+        "multiplier": 8,
+        "totalSupply": 2999.28853669,
+        "navUsd": 718.1168,
+        "navUpdatedAt": "2026-11-30T16:59:39Z",
+        "dexUsd": 716.13,
+        "liquidityUsd": 1242371.88,
+        "volume24hUsd": 27503015.79,
+        "dexId": "aero",
+        "pairUrl": "https://dexscreener.com/base/0x2836e062a3fe75943a7f4a552e2365b98e414e75",
+        "status": "OK",
+        "depegBps": 27,
+        "premiumBps": -27,
+        "grade": "A",
+        "flags": [
+         "NAV_BASIS_UNVERIFIED"
+        ],
+        "recommendedAction": "SAFE_TO_MONITOR",
+        "alertable": false,
+        "notAlertableReasons": [
+         "NAV_BASIS_UNVERIFIED"
+        ],
+        "onchain": null
+       },
+       {
+        "symbol": "TSLAc",
+        "name": "Tesla Inc.",
+        "address": "0xb2000000000000000000001e800a7f5189430cD0",
+        "multiplier": 1,
+        "totalSupply": 6328.18973221,
+        "navUsd": 407.73365,
+        "navUpdatedAt": "2026-11-30T15:01:30Z",
+        "dexUsd": 407.076,
+        "liquidityUsd": 44368.99,
+        "volume24hUsd": 14232.45,
+        "dexId": "uniswap",
+        "pairUrl": "https://dexscreener.com/base/0x342af3dc58e331704cd79b187098e43cc7bf76b7938e3bf63aa1b2f3b2d9e965",
+        "status": "OK",
+        "depegBps": 16,
+        "premiumBps": -16,
+        "grade": "A",
+        "flags": [
+         "THIN_DEX_LIQUIDITY_UNDER_50K"
+        ],
+        "recommendedAction": "SAFE_TO_MONITOR",
+        "alertable": true,
+        "notAlertableReasons": [],
+        "onchain": null
+       },
+       {
+        "symbol": "AALc",
+        "name": "American Airlines Group Inc.",
+        "address": "0xB2000000000000000000004FeB8D277Dd14b08Bb",
+        "multiplier": 1,
+        "totalSupply": 1990,
+        "navUsd": null,
+        "navUpdatedAt": null,
+        "dexUsd": null,
+        "liquidityUsd": null,
+        "volume24hUsd": null,
+        "dexId": null,
+        "pairUrl": null,
+        "status": "NO_NAV",
+        "depegBps": null,
+        "premiumBps": null,
+        "grade": null,
+        "flags": [],
+        "recommendedAction": null,
+        "alertable": false,
+        "notAlertableReasons": [
+         "no NAV published"
+        ],
+        "onchain": null
+       }
+      ]
+     }
+    },
+    "expect": {
+     "status": "market_closed"
+    }
+   },
+   {
+    "name": "nav_weekend_stale_flag_is_market_closed",
+    "input": {
+     "chainId": 8453,
+     "address": "0xb200000000000000000000C2e324d24d7eEcd1fb"
+    },
+    "response": {
+     "status": 200,
+     "body": {
+      "version": 1,
+      "generatedAt": 1796058779855,
+      "marketClosed": true,
+      "ageSec": 5,
+      "stale": false,
+      "disclaimer": "Market-integrity data only. Not trading or investment advice. Coinbase tokenized stocks are not offered to US persons.",
+      "rows": [
+       {
+        "symbol": "AAPLc",
+        "name": "Apple Inc.",
+        "address": "0xb200000000000000000000C2e324d24d7eEcd1fb",
+        "multiplier": 1.0005003893019802,
+        "totalSupply": 5958.19360336,
+        "navUsd": 353.12603711,
+        "navUpdatedAt": "2026-11-30T16:38:48Z",
+        "dexUsd": 354.17,
+        "liquidityUsd": 363656.54,
+        "volume24hUsd": 8110702.55,
+        "dexId": "aero",
+        "pairUrl": "https://dexscreener.com/base/0xf5fcb9cdafce67d50afef298f88e709d2b946ba6",
+        "status": "OK",
+        "depegBps": 29,
+        "premiumBps": 29,
+        "grade": "A",
+        "flags": [
+         "US_AFTER_HOURS_OR_WEEKEND",
+         "NAV_STALE_OVER_26H"
+        ],
+        "recommendedAction": "SAFE_TO_MONITOR",
+        "alertable": true,
+        "notAlertableReasons": [],
+        "onchain": {
+         "breakerActive": false,
+         "lastDepegBps": 6,
+         "triggeredAt": 1795898174
+        }
+       },
+       {
+        "symbol": "SNDKc",
+        "name": "Sandisk Corporation",
+        "address": "0xb200000000000000000000397293Cb8cda9a10c5",
+        "multiplier": 8,
+        "totalSupply": 2999.28853669,
+        "navUsd": 718.1168,
+        "navUpdatedAt": "2026-11-30T16:59:39Z",
+        "dexUsd": 716.13,
+        "liquidityUsd": 1242371.88,
+        "volume24hUsd": 27503015.79,
+        "dexId": "aero",
+        "pairUrl": "https://dexscreener.com/base/0x2836e062a3fe75943a7f4a552e2365b98e414e75",
+        "status": "OK",
+        "depegBps": 27,
+        "premiumBps": -27,
+        "grade": "A",
+        "flags": [
+         "NAV_BASIS_UNVERIFIED"
+        ],
+        "recommendedAction": "SAFE_TO_MONITOR",
+        "alertable": false,
+        "notAlertableReasons": [
+         "NAV_BASIS_UNVERIFIED"
+        ],
+        "onchain": null
+       },
+       {
+        "symbol": "TSLAc",
+        "name": "Tesla Inc.",
+        "address": "0xb2000000000000000000001e800a7f5189430cD0",
+        "multiplier": 1,
+        "totalSupply": 6328.18973221,
+        "navUsd": 407.73365,
+        "navUpdatedAt": "2026-11-30T15:01:30Z",
+        "dexUsd": 407.076,
+        "liquidityUsd": 44368.99,
+        "volume24hUsd": 14232.45,
+        "dexId": "uniswap",
+        "pairUrl": "https://dexscreener.com/base/0x342af3dc58e331704cd79b187098e43cc7bf76b7938e3bf63aa1b2f3b2d9e965",
+        "status": "OK",
+        "depegBps": 16,
+        "premiumBps": -16,
+        "grade": "A",
+        "flags": [
+         "THIN_DEX_LIQUIDITY_UNDER_50K"
+        ],
+        "recommendedAction": "SAFE_TO_MONITOR",
+        "alertable": true,
+        "notAlertableReasons": [],
+        "onchain": null
+       },
+       {
+        "symbol": "AALc",
+        "name": "American Airlines Group Inc.",
+        "address": "0xB2000000000000000000004FeB8D277Dd14b08Bb",
+        "multiplier": 1,
+        "totalSupply": 1990,
+        "navUsd": null,
+        "navUpdatedAt": null,
+        "dexUsd": null,
+        "liquidityUsd": null,
+        "volume24hUsd": null,
+        "dexId": null,
+        "pairUrl": null,
+        "status": "NO_NAV",
+        "depegBps": null,
+        "premiumBps": null,
+        "grade": null,
+        "flags": [],
+        "recommendedAction": null,
+        "alertable": false,
+        "notAlertableReasons": [
+         "no NAV published"
+        ],
+        "onchain": null
+       }
+      ]
+     }
+    },
+    "expect": {
+     "status": "market_closed"
+    }
+   },
+   {
+    "name": "nav_stale_flag",
+    "input": {
+     "chainId": 8453,
+     "address": "0xb200000000000000000000C2e324d24d7eEcd1fb"
+    },
+    "response": {
+     "status": 200,
+     "body": {
+      "version": 1,
+      "generatedAt": 1796058779855,
+      "marketClosed": false,
+      "ageSec": 5,
+      "stale": false,
+      "disclaimer": "Market-integrity data only. Not trading or investment advice. Coinbase tokenized stocks are not offered to US persons.",
+      "rows": [
+       {
+        "symbol": "AAPLc",
+        "name": "Apple Inc.",
+        "address": "0xb200000000000000000000C2e324d24d7eEcd1fb",
+        "multiplier": 1.0005003893019802,
+        "totalSupply": 5958.19360336,
+        "navUsd": 353.12603711,
+        "navUpdatedAt": "2026-11-30T16:38:48Z",
+        "dexUsd": 354.17,
+        "liquidityUsd": 363656.54,
+        "volume24hUsd": 8110702.55,
+        "dexId": "aero",
+        "pairUrl": "https://dexscreener.com/base/0xf5fcb9cdafce67d50afef298f88e709d2b946ba6",
+        "status": "OK",
+        "depegBps": 29,
+        "premiumBps": 29,
+        "grade": "A",
+        "flags": [
+         "NAV_STALE_OVER_26H"
+        ],
+        "recommendedAction": "SAFE_TO_MONITOR",
+        "alertable": true,
+        "notAlertableReasons": [],
+        "onchain": {
+         "breakerActive": false,
+         "lastDepegBps": 6,
+         "triggeredAt": 1795898174
+        }
+       },
+       {
+        "symbol": "SNDKc",
+        "name": "Sandisk Corporation",
+        "address": "0xb200000000000000000000397293Cb8cda9a10c5",
+        "multiplier": 8,
+        "totalSupply": 2999.28853669,
+        "navUsd": 718.1168,
+        "navUpdatedAt": "2026-11-30T16:59:39Z",
+        "dexUsd": 716.13,
+        "liquidityUsd": 1242371.88,
+        "volume24hUsd": 27503015.79,
+        "dexId": "aero",
+        "pairUrl": "https://dexscreener.com/base/0x2836e062a3fe75943a7f4a552e2365b98e414e75",
+        "status": "OK",
+        "depegBps": 27,
+        "premiumBps": -27,
+        "grade": "A",
+        "flags": [
+         "NAV_BASIS_UNVERIFIED"
+        ],
+        "recommendedAction": "SAFE_TO_MONITOR",
+        "alertable": false,
+        "notAlertableReasons": [
+         "NAV_BASIS_UNVERIFIED"
+        ],
+        "onchain": null
+       },
+       {
+        "symbol": "TSLAc",
+        "name": "Tesla Inc.",
+        "address": "0xb2000000000000000000001e800a7f5189430cD0",
+        "multiplier": 1,
+        "totalSupply": 6328.18973221,
+        "navUsd": 407.73365,
+        "navUpdatedAt": "2026-11-30T15:01:30Z",
+        "dexUsd": 407.076,
+        "liquidityUsd": 44368.99,
+        "volume24hUsd": 14232.45,
+        "dexId": "uniswap",
+        "pairUrl": "https://dexscreener.com/base/0x342af3dc58e331704cd79b187098e43cc7bf76b7938e3bf63aa1b2f3b2d9e965",
+        "status": "OK",
+        "depegBps": 16,
+        "premiumBps": -16,
+        "grade": "A",
+        "flags": [
+         "THIN_DEX_LIQUIDITY_UNDER_50K"
+        ],
+        "recommendedAction": "SAFE_TO_MONITOR",
+        "alertable": true,
+        "notAlertableReasons": [],
+        "onchain": null
+       },
+       {
+        "symbol": "AALc",
+        "name": "American Airlines Group Inc.",
+        "address": "0xB2000000000000000000004FeB8D277Dd14b08Bb",
+        "multiplier": 1,
+        "totalSupply": 1990,
+        "navUsd": null,
+        "navUpdatedAt": null,
+        "dexUsd": null,
+        "liquidityUsd": null,
+        "volume24hUsd": null,
+        "dexId": null,
+        "pairUrl": null,
+        "status": "NO_NAV",
+        "depegBps": null,
+        "premiumBps": null,
+        "grade": null,
+        "flags": [],
+        "recommendedAction": null,
+        "alertable": false,
+        "notAlertableReasons": [
+         "no NAV published"
+        ],
+        "onchain": null
+       }
+      ]
+     }
+    },
+    "expect": {
+     "status": "stale"
+    }
+   },
+   {
+    "name": "nav_board_stale",
+    "input": {
+     "chainId": 8453,
+     "address": "0xb200000000000000000000C2e324d24d7eEcd1fb"
+    },
+    "response": {
+     "status": 200,
+     "body": {
+      "version": 1,
+      "generatedAt": 1796058779855,
+      "marketClosed": true,
+      "ageSec": 5,
+      "stale": true,
+      "disclaimer": "Market-integrity data only. Not trading or investment advice. Coinbase tokenized stocks are not offered to US persons.",
+      "rows": [
+       {
+        "symbol": "AAPLc",
+        "name": "Apple Inc.",
+        "address": "0xb200000000000000000000C2e324d24d7eEcd1fb",
+        "multiplier": 1.0005003893019802,
+        "totalSupply": 5958.19360336,
+        "navUsd": 353.12603711,
+        "navUpdatedAt": "2026-11-30T16:38:48Z",
+        "dexUsd": 354.17,
+        "liquidityUsd": 363656.54,
+        "volume24hUsd": 8110702.55,
+        "dexId": "aero",
+        "pairUrl": "https://dexscreener.com/base/0xf5fcb9cdafce67d50afef298f88e709d2b946ba6",
+        "status": "OK",
+        "depegBps": 29,
+        "premiumBps": 29,
+        "grade": "A",
+        "flags": [],
+        "recommendedAction": "SAFE_TO_MONITOR",
+        "alertable": true,
+        "notAlertableReasons": [],
+        "onchain": {
+         "breakerActive": false,
+         "lastDepegBps": 6,
+         "triggeredAt": 1795898174
+        }
+       },
+       {
+        "symbol": "SNDKc",
+        "name": "Sandisk Corporation",
+        "address": "0xb200000000000000000000397293Cb8cda9a10c5",
+        "multiplier": 8,
+        "totalSupply": 2999.28853669,
+        "navUsd": 718.1168,
+        "navUpdatedAt": "2026-11-30T16:59:39Z",
+        "dexUsd": 716.13,
+        "liquidityUsd": 1242371.88,
+        "volume24hUsd": 27503015.79,
+        "dexId": "aero",
+        "pairUrl": "https://dexscreener.com/base/0x2836e062a3fe75943a7f4a552e2365b98e414e75",
+        "status": "OK",
+        "depegBps": 27,
+        "premiumBps": -27,
+        "grade": "A",
+        "flags": [
+         "NAV_BASIS_UNVERIFIED"
+        ],
+        "recommendedAction": "SAFE_TO_MONITOR",
+        "alertable": false,
+        "notAlertableReasons": [
+         "NAV_BASIS_UNVERIFIED"
+        ],
+        "onchain": null
+       },
+       {
+        "symbol": "TSLAc",
+        "name": "Tesla Inc.",
+        "address": "0xb2000000000000000000001e800a7f5189430cD0",
+        "multiplier": 1,
+        "totalSupply": 6328.18973221,
+        "navUsd": 407.73365,
+        "navUpdatedAt": "2026-11-30T15:01:30Z",
+        "dexUsd": 407.076,
+        "liquidityUsd": 44368.99,
+        "volume24hUsd": 14232.45,
+        "dexId": "uniswap",
+        "pairUrl": "https://dexscreener.com/base/0x342af3dc58e331704cd79b187098e43cc7bf76b7938e3bf63aa1b2f3b2d9e965",
+        "status": "OK",
+        "depegBps": 16,
+        "premiumBps": -16,
+        "grade": "A",
+        "flags": [
+         "THIN_DEX_LIQUIDITY_UNDER_50K"
+        ],
+        "recommendedAction": "SAFE_TO_MONITOR",
+        "alertable": true,
+        "notAlertableReasons": [],
+        "onchain": null
+       },
+       {
+        "symbol": "AALc",
+        "name": "American Airlines Group Inc.",
+        "address": "0xB2000000000000000000004FeB8D277Dd14b08Bb",
+        "multiplier": 1,
+        "totalSupply": 1990,
+        "navUsd": null,
+        "navUpdatedAt": null,
+        "dexUsd": null,
+        "liquidityUsd": null,
+        "volume24hUsd": null,
+        "dexId": null,
+        "pairUrl": null,
+        "status": "NO_NAV",
+        "depegBps": null,
+        "premiumBps": null,
+        "grade": null,
+        "flags": [],
+        "recommendedAction": null,
+        "alertable": false,
+        "notAlertableReasons": [
+         "no NAV published"
+        ],
+        "onchain": null
+       }
+      ]
+     }
+    },
+    "expect": {
+     "status": "stale"
+    }
+   },
+   {
+    "name": "nav_http_503",
+    "input": {
+     "chainId": 8453,
+     "address": "0xb200000000000000000000C2e324d24d7eEcd1fb"
+    },
+    "response": {
+     "status": 503,
+     "body": {
+      "error": "unavailable"
+     }
+    },
+    "expect": {
+     "status": "unavailable",
+     "navUsd": null
+    }
+   },
+   {
+    "name": "nav_http_429",
+    "input": {
+     "chainId": 8453,
+     "address": "0xb200000000000000000000C2e324d24d7eEcd1fb"
+    },
+    "response": {
+     "status": 429,
+     "body": {
+      "error": "rate limited"
+     }
+    },
+    "expect": {
+     "status": "unavailable",
+     "navUsd": null
+    }
+   },
+   {
+    "name": "nav_timeout",
+    "input": {
+     "chainId": 8453,
+     "address": "0xb200000000000000000000C2e324d24d7eEcd1fb"
+    },
+    "response": {
+     "throws": "timeout"
+    },
+    "expect": {
+     "status": "unavailable",
+     "navUsd": null
+    }
+   },
+   {
+    "name": "nav_network_error",
+    "input": {
+     "chainId": 8453,
+     "address": "0xb200000000000000000000C2e324d24d7eEcd1fb"
+    },
+    "response": {
+     "throws": "network"
+    },
+    "expect": {
+     "status": "unavailable",
+     "navUsd": null
+    }
+   },
+   {
+    "name": "nav_bad_json",
+    "input": {
+     "chainId": 8453,
+     "address": "0xb200000000000000000000C2e324d24d7eEcd1fb"
+    },
+    "response": {
+     "status": 200,
+     "raw": "<html>oops"
+    },
+    "expect": {
+     "status": "unavailable",
+     "navUsd": null
+    }
+   },
+   {
+    "name": "nav_unsupported_chain_no_fetch",
+    "input": {
+     "chainId": 4663,
+     "address": "0xb200000000000000000000C2e324d24d7eEcd1fb"
+    },
+    "response": {
+     "mustNotFetch": true
+    },
+    "expect": {
+     "status": "unsupported_chain"
+    }
+   },
+   {
+    "name": "nav_malformed_address_no_fetch",
+    "input": {
+     "chainId": 8453,
+     "address": "0x1234"
+    },
+    "response": {
+     "mustNotFetch": true
+    },
+    "expect": {
+     "status": "unsupported_chain"
+    }
+   }
+  ]
+ },
+ "proofofstock": {
+  "cases": [
+   {
+    "name": "issuer_listed",
+    "input": {
+     "chainId": 8453,
+     "address": "0xb200000000000000000000C2e324d24d7eEcd1fb"
+    },
+    "response": {
+     "status": 200,
+     "body": {
+      "listed": true,
+      "registries_checked": [
+       "coinbase:base"
+      ],
+      "chain": "base",
+      "address": "0xb200000000000000000000c2e324d24d7eecd1fb",
+      "issuer": "coinbase",
+      "symbol": "AAPLc",
+      "name": "Apple Inc.",
+      "isin": "US0378331005",
+      "minted": true,
+      "listed_on_other_chain": null,
+      "impostor": null,
+      "delisted_at": null,
+      "issuer_like_address": null,
+      "registry_age_s": 264,
+      "checked_at": "2026-11-30T17:22:35.465Z",
+      "passport": "https://proofofstock.com/?base=AAPLc",
+      "case": null
+     }
+    },
+    "expect": {
+     "status": "listed",
+     "chain": "base",
+     "issuer": "coinbase",
+     "symbol": "AAPLc",
+     "imitatesSymbol": null,
+     "listedAddress": null
+    },
+    "expectRequest": {
+     "url": "https://proofofstock.com/verify?chain=base&address=0xb200000000000000000000c2e324d24d7eecd1fb"
+    }
+   },
+   {
+    "name": "issuer_impostor",
+    "input": {
+     "chainId": 8453,
+     "address": "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+    },
+    "response": {
+     "status": 200,
+     "body": {
+      "listed": false,
+      "registries_checked": [
+       "coinbase:base"
+      ],
+      "chain": "base",
+      "address": "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "issuer": null,
+      "symbol": null,
+      "name": null,
+      "isin": null,
+      "minted": null,
+      "listed_on_other_chain": null,
+      "impostor": {
+       "kinds": [
+        "registry_symbol"
+       ],
+       "imitates_symbol": "AAPLc",
+       "listed_address": "0xb200000000000000000000c2e324d24d7eecd1fb"
+      },
+      "delisted_at": null,
+      "issuer_like_address": null,
+      "registry_age_s": 264,
+      "checked_at": "2026-11-30T17:22:36.138Z",
+      "passport": "https://proofofstock.com/?chain=base&address=0x4200000000000000000000000000000000000006",
+      "case": null
+     }
+    },
+    "expect": {
+     "status": "impostor",
+     "imitatesSymbol": "AAPLc",
+     "listedAddress": "0xb200000000000000000000c2e324d24d7eecd1fb"
+    }
+   },
+   {
+    "name": "issuer_weak_impostor_is_not_listed",
+    "input": {
+     "chainId": 8453,
+     "address": "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+    },
+    "response": {
+     "status": 200,
+     "body": {
+      "listed": false,
+      "registries_checked": [
+       "coinbase:base"
+      ],
+      "chain": "base",
+      "address": "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "issuer": null,
+      "symbol": null,
+      "name": null,
+      "isin": null,
+      "minted": null,
+      "listed_on_other_chain": null,
+      "impostor": {
+       "kinds": [
+        "weak_lookalike"
+       ],
+       "imitates_symbol": "AAPLc",
+       "listed_address": "0xb200000000000000000000c2e324d24d7eecd1fb"
+      },
+      "delisted_at": null,
+      "issuer_like_address": null,
+      "registry_age_s": 264,
+      "checked_at": "2026-11-30T17:22:36.138Z",
+      "passport": "https://proofofstock.com/?chain=base&address=0x4200000000000000000000000000000000000006",
+      "case": null
+     }
+    },
+    "expect": {
+     "status": "not_listed",
+     "imitatesSymbol": null
+    }
+   },
+   {
+    "name": "issuer_not_listed",
+    "input": {
+     "chainId": 8453,
+     "address": "0x4200000000000000000000000000000000000006"
+    },
+    "response": {
+     "status": 200,
+     "body": {
+      "listed": false,
+      "registries_checked": [
+       "coinbase:base"
+      ],
+      "chain": "base",
+      "address": "0x4200000000000000000000000000000000000006",
+      "issuer": null,
+      "symbol": null,
+      "name": null,
+      "isin": null,
+      "minted": null,
+      "listed_on_other_chain": null,
+      "impostor": null,
+      "delisted_at": null,
+      "issuer_like_address": null,
+      "registry_age_s": 264,
+      "checked_at": "2026-11-30T17:22:36.138Z",
+      "passport": "https://proofofstock.com/?chain=base&address=0x4200000000000000000000000000000000000006",
+      "case": null
+     }
+    },
+    "expect": {
+     "status": "not_listed",
+     "headline": "Not on Coinbase's list"
+    }
+   },
+   {
+    "name": "issuer_http_503",
+    "input": {
+     "chainId": 8453,
+     "address": "0xb200000000000000000000C2e324d24d7eEcd1fb"
+    },
+    "response": {
+     "status": 503,
+     "body": {
+      "error": "registry unavailable"
+     }
+    },
+    "expect": {
+     "status": "unavailable",
+     "headline": "Issuer check unavailable"
+    }
+   },
+   {
+    "name": "issuer_http_429",
+    "input": {
+     "chainId": 8453,
+     "address": "0xb200000000000000000000C2e324d24d7eEcd1fb"
+    },
+    "response": {
+     "status": 429,
+     "body": {
+      "error": "rate limited"
+     }
+    },
+    "expect": {
+     "status": "unavailable",
+     "headline": "Issuer check unavailable"
+    }
+   },
+   {
+    "name": "issuer_timeout",
+    "input": {
+     "chainId": 8453,
+     "address": "0xb200000000000000000000C2e324d24d7eEcd1fb"
+    },
+    "response": {
+     "throws": "timeout"
+    },
+    "expect": {
+     "status": "unavailable"
+    }
+   },
+   {
+    "name": "issuer_network_error",
+    "input": {
+     "chainId": 8453,
+     "address": "0xb200000000000000000000C2e324d24d7eEcd1fb"
+    },
+    "response": {
+     "throws": "network"
+    },
+    "expect": {
+     "status": "unavailable"
+    }
+   },
+   {
+    "name": "issuer_bad_json",
+    "input": {
+     "chainId": 8453,
+     "address": "0xb200000000000000000000C2e324d24d7eEcd1fb"
+    },
+    "response": {
+     "status": 200,
+     "raw": "not json"
+    },
+    "expect": {
+     "status": "unavailable"
+    }
+   },
+   {
+    "name": "issuer_robinhood_chain_param",
+    "input": {
+     "chainId": 4663,
+     "address": "0xb200000000000000000000C2e324d24d7eEcd1fb"
+    },
+    "response": {
+     "status": 200,
+     "body": {
+      "listed": false,
+      "registries_checked": [
+       "robinhood:robinhood"
+      ],
+      "chain": "robinhood",
+      "address": "0x4200000000000000000000000000000000000006",
+      "issuer": null,
+      "symbol": null,
+      "name": null,
+      "isin": null,
+      "minted": null,
+      "listed_on_other_chain": null,
+      "impostor": null,
+      "delisted_at": null,
+      "issuer_like_address": null,
+      "registry_age_s": 264,
+      "checked_at": "2026-11-30T17:22:36.138Z",
+      "passport": "https://proofofstock.com/?chain=base&address=0x4200000000000000000000000000000000000006",
+      "case": null
+     }
+    },
+    "expect": {
+     "status": "not_listed",
+     "chain": "robinhood",
+     "headline": "Not on Robinhood's list"
+    },
+    "expectRequest": {
+     "url": "https://proofofstock.com/verify?chain=robinhood&address=0xb200000000000000000000c2e324d24d7eecd1fb"
+    }
+   },
+   {
+    "name": "issuer_unsupported_chain_no_fetch",
+    "input": {
+     "chainId": 1,
+     "address": "0xb200000000000000000000C2e324d24d7eEcd1fb"
+    },
+    "response": {
+     "mustNotFetch": true
+    },
+    "expect": {
+     "status": "unsupported_chain"
+    }
+   },
+   {
+    "name": "issuer_malformed_address_no_fetch",
+    "input": {
+     "chainId": 8453,
+     "address": "0xzz"
+    },
+    "response": {
+     "mustNotFetch": true
+    },
+    "expect": {
+     "status": "unsupported_chain"
+    }
+   }
+  ]
+ }
+}

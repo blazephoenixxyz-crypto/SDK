@@ -1,0 +1,277 @@
+/**
+ * Optional third-party signals: StockGuard (NAV reference for tokenized stocks) and
+ * Proof of Stock (issuer-list check). Both are run by their own teams, not by BlazePhoenix.
+ *
+ * Laws this module keeps:
+ * - Opt-in only. Nothing here runs unless you call it; `quote()` / `buildSwap()` never call it,
+ *   and its result never changes a quote, a route or the Phoenix Check.
+ * - Never throws. Any failure (network, timeout, HTTP status, bad JSON, unexpected shape)
+ *   becomes `status: 'unavailable'`.
+ * - Sends nothing about you. StockGuard gets one fixed URL (no address); Proof of Stock gets the
+ *   chain name and the token address only. No headers, no wallet, amount, side or RPC.
+ * - Copies fields one by one. Provider rows carry advice-like fields (grades, recommended
+ *   actions, alert flags, on-chain breaker state); none of them is ever passed through.
+ * - No module state: no cache, so a failure is never remembered.
+ */
+
+export const THIRD_PARTY_LABEL = 'Third-party service';
+export const THIRD_PARTY_NOTE =
+  'Third-party services are run by their own teams, not by BlazePhoenix. BlazePhoenix is not responsible for their data, availability or results.';
+
+export const STOCKGUARD_BOARD_URL = 'https://stockguard.dev/api/board?client=blazephoenix';
+export const PROOF_OF_STOCK_VERIFY_URL = 'https://proofofstock.com/verify';
+export const THIRD_PARTY_TIMEOUT_MS = 4000;
+
+const STOCKGUARD = { name: 'StockGuard', url: 'https://stockguard.dev' } as const;
+const PROOF_OF_STOCK = { name: 'Proof of Stock', url: 'https://proofofstock.com' } as const;
+const MAX_BODY_CHARS = 2_000_000;
+const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
+/** StockGuard publishes one board, for Base. */
+const STOCKGUARD_CHAIN_ID = 8453;
+/** Proof of Stock chain names, and whose list each one checks. */
+const POS_CHAINS: Readonly<Record<number, { chain: string; issuer: string }>> = {
+  8453: { chain: 'base', issuer: 'Coinbase' },
+  4663: { chain: 'robinhood', issuer: 'Robinhood' },
+};
+/** Impostor kinds strong enough to report; anything else (e.g. weak_lookalike) is not_listed. */
+const STRONG_IMPOSTOR_KINDS = new Set(['registry_symbol', 'issuer_name_suffix', 'registry_name']);
+
+/** The only part of `fetch` this module uses; `init` is always exactly `{ signal }`. */
+export type ThirdPartyFetch = (
+  url: string,
+  init: { signal: AbortSignal },
+) => Promise<{ status: number; redirected?: boolean; text(): Promise<string> }>;
+
+export interface ThirdPartyOptions {
+  chainId: number;
+  address: string;
+  /** Defaults to `globalThis.fetch`, read at call time. */
+  fetch?: ThirdPartyFetch;
+  /** One deadline for the whole request, headers and body. Default 4000 ms. */
+  timeoutMs?: number;
+}
+
+interface ProviderTag {
+  label: string;
+  note: string;
+  provider: string;
+  providerUrl: string;
+}
+
+export type NavStatus = 'ok' | 'no_nav' | 'market_closed' | 'stale' | 'unavailable' | 'unsupported_chain';
+
+export interface NavSignal extends ProviderTag {
+  status: NavStatus;
+  headline: string;
+  chainId: number;
+  symbol: string | null;
+  navUsd: number | null;
+  /** StockGuard's own premium of the DEX price over NAV, in bps, as published. */
+  premiumBps: number | null;
+  /** StockGuard flags the NAV basis (share multiplier) as unverified. */
+  basisUnverified: boolean;
+  /** When StockGuard generated the board (ISO 8601), if it said. */
+  checkedAt: string | null;
+  providerDisclaimer: string | null;
+}
+
+export type IssuerStatus = 'listed' | 'impostor' | 'not_listed' | 'unavailable' | 'unsupported_chain';
+
+export interface IssuerSignal extends ProviderTag {
+  status: IssuerStatus;
+  headline: string;
+  chainId: number;
+  chain: string | null;
+  issuer: string | null;
+  symbol: string | null;
+  imitatesSymbol: string | null;
+  listedAddress: string | null;
+  checkedAt: string | null;
+}
+
+export interface ThirdPartySignals {
+  chainId: number;
+  about: string;
+  stockguard: NavSignal;
+  proofofstock: IssuerSignal;
+}
+
+const tag = (p: { name: string; url: string }): ProviderTag =>
+  ({ label: THIRD_PARTY_LABEL, note: THIRD_PARTY_NOTE, provider: p.name, providerUrl: p.url });
+
+const finite = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+const str = (v: unknown): string | null => (typeof v === 'string' ? v : null);
+const isObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** GET `url` and parse JSON. Returns null on any failure; never throws. */
+async function getJson(url: string, o: ThirdPartyOptions): Promise<unknown> {
+  const timeoutMs = o.timeoutMs ?? THIRD_PARTY_TIMEOUT_MS;
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => { controller.abort(); reject(new Error('timeout')); }, timeoutMs);
+  });
+  try {
+    const f = o.fetch ?? (globalThis as { fetch?: ThirdPartyFetch }).fetch;
+    if (typeof f !== 'function') return null;
+    const body = await Promise.race([
+      (async () => {
+        const res = await f(url, { signal: controller.signal });
+        if (res.status !== 200 || res.redirected === true) return null;
+        return res.text();
+      })(),
+      deadline,
+    ]);
+    if (typeof body !== 'string' || body.length > MAX_BODY_CHARS) return null;
+    return JSON.parse(body) as unknown;
+  } catch {
+    // third-party failure is never the caller's failure: report unavailable
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function navResult(
+  status: NavStatus, headline: string, chainId: number,
+  f: Partial<Pick<NavSignal, 'symbol' | 'navUsd' | 'premiumBps' | 'basisUnverified' | 'checkedAt' | 'providerDisclaimer'>> = {},
+): NavSignal {
+  return {
+    ...tag(STOCKGUARD), status, headline, chainId,
+    symbol: f.symbol ?? null, navUsd: f.navUsd ?? null, premiumBps: f.premiumBps ?? null,
+    basisUnverified: f.basisUnverified ?? false, checkedAt: f.checkedAt ?? null,
+    providerDisclaimer: f.providerDisclaimer ?? null,
+  };
+}
+
+/**
+ * StockGuard NAV reference for one token. Opt-in; never throws.
+ *
+ * Status order (each step wins over the ones after it): unsupported_chain (not Base, or not an
+ * address; no request) > unavailable > no_nav (address not on the board, or no NAV published) >
+ * stale (board stale) > market_closed (board closed, or US after-hours/weekend flag) >
+ * stale (NAV older than 26 h) > ok.
+ * The row is found by address only (case-insensitive), never by symbol.
+ */
+export async function stockGuardNav(o: ThirdPartyOptions): Promise<NavSignal> {
+  const chainId = o.chainId;
+  if (chainId !== STOCKGUARD_CHAIN_ID || typeof o.address !== 'string' || !ADDRESS.test(o.address)) {
+    return navResult('unsupported_chain', 'No NAV reference for this chain or address', chainId);
+  }
+  const board = await getJson(STOCKGUARD_BOARD_URL, o);
+  if (!isObject(board) || !Array.isArray(board.rows)) {
+    return navResult('unavailable', 'NAV reference unavailable', chainId);
+  }
+  const generatedAt = finite(board.generatedAt);
+  const common = {
+    checkedAt: generatedAt === null ? null : safeIso(generatedAt),
+    providerDisclaimer: str(board.disclaimer),
+  };
+  const want = o.address.toLowerCase();
+  const row = board.rows.find((r) => isObject(r) && typeof r.address === 'string' && r.address.toLowerCase() === want);
+  if (!isObject(row)) {
+    return navResult('no_nav', 'No NAV reference for this token', chainId, common);
+  }
+  const symbol = str(row.symbol);
+  const navUsd = finite(row.navUsd);
+  if (navUsd === null || navUsd <= 0) {
+    return navResult('no_nav', 'No NAV reference for this token', chainId, { ...common, symbol });
+  }
+  const flags = Array.isArray(row.flags) ? row.flags.filter((x): x is string => typeof x === 'string') : [];
+  const fields = {
+    ...common, symbol, navUsd, premiumBps: finite(row.premiumBps),
+    basisUnverified: flags.includes('NAV_BASIS_UNVERIFIED'),
+  };
+  if (board.stale === true) return navResult('stale', 'NAV reference is stale', chainId, fields);
+  if (board.marketClosed === true || flags.includes('US_AFTER_HOURS_OR_WEEKEND')) {
+    return navResult('market_closed', 'US market closed; the NAV reference may lag', chainId, fields);
+  }
+  if (flags.includes('NAV_STALE_OVER_26H')) return navResult('stale', 'NAV reference is stale', chainId, fields);
+  return navResult('ok', 'NAV reference from StockGuard', chainId, fields);
+}
+
+function safeIso(ms: number): string | null {
+  const d = new Date(ms);
+  return Number.isFinite(d.getTime()) ? d.toISOString() : null;
+}
+
+function issuerResult(
+  status: IssuerStatus, headline: string, chainId: number,
+  f: Partial<Pick<IssuerSignal, 'chain' | 'issuer' | 'symbol' | 'imitatesSymbol' | 'listedAddress' | 'checkedAt'>> = {},
+): IssuerSignal {
+  return {
+    ...tag(PROOF_OF_STOCK), status, headline, chainId,
+    chain: f.chain ?? null, issuer: f.issuer ?? null, symbol: f.symbol ?? null,
+    imitatesSymbol: f.imitatesSymbol ?? null, listedAddress: f.listedAddress ?? null,
+    checkedAt: f.checkedAt ?? null,
+  };
+}
+
+/**
+ * Proof of Stock issuer-list check for one token. Opt-in; never throws.
+ *
+ * Status order: unsupported_chain (not Base or Robinhood Chain, or not an address; no request) >
+ * unavailable (failure, or `listed` not a boolean) > listed > impostor (a strong lookalike kind
+ * and a symbol it imitates) > not_listed.
+ */
+export async function proofOfStockIssuer(o: ThirdPartyOptions): Promise<IssuerSignal> {
+  const chainId = o.chainId;
+  const pos = POS_CHAINS[chainId];
+  if (!pos || typeof o.address !== 'string' || !ADDRESS.test(o.address)) {
+    return issuerResult('unsupported_chain', 'No issuer check for this chain or address', chainId);
+  }
+  const url = `${PROOF_OF_STOCK_VERIFY_URL}?chain=${pos.chain}&address=${o.address.toLowerCase()}`;
+  const body = await getJson(url, o);
+  const base = { chain: pos.chain };
+  if (!isObject(body) || typeof body.listed !== 'boolean') {
+    return issuerResult('unavailable', 'Issuer check unavailable', chainId, base);
+  }
+  const checkedAt = str(body.checked_at);
+  if (body.listed) {
+    return issuerResult('listed', `On ${pos.issuer}'s list`, chainId,
+      { ...base, checkedAt, issuer: str(body.issuer), symbol: str(body.symbol) });
+  }
+  const imp = body.impostor;
+  if (isObject(imp) && Array.isArray(imp.kinds) && imp.kinds.some((k) => typeof k === 'string' && STRONG_IMPOSTOR_KINDS.has(k))
+      && typeof imp.imitates_symbol === 'string') {
+    const la = str(imp.listed_address);
+    return issuerResult('impostor', `Not on ${pos.issuer}'s list; resembles listed ${imp.imitates_symbol}`, chainId, {
+      ...base, checkedAt, imitatesSymbol: imp.imitates_symbol,
+      listedAddress: la !== null && ADDRESS.test(la) ? la.toLowerCase() : null,
+    });
+  }
+  return issuerResult('not_listed', `Not on ${pos.issuer}'s list`, chainId, { ...base, checkedAt });
+}
+
+/**
+ * Both signals for one token, fetched independently (one failing never affects the other).
+ * Opt-in: nothing calls this for you.
+ */
+export async function thirdPartySignals(o: ThirdPartyOptions): Promise<ThirdPartySignals> {
+  const [proofofstock, stockguard] = await Promise.all([proofOfStockIssuer(o), stockGuardNav(o)]);
+  return {
+    chainId: o.chainId,
+    about: 'Extra optional checks by independent teams; they never change the quote or the Phoenix Check.',
+    stockguard,
+    proofofstock,
+  };
+}
+
+/**
+ * Gap of a price over a NAV, in bps: (price / nav - 1) * 10000, rounded half away from zero
+ * (Math.sign(x) * Math.round(Math.abs(x))), so +0.5 -> 1 and -0.5 -> -1. Other BlazePhoenix
+ * clients round the same way. Returns null unless both numbers are finite and positive; given a
+ * NavSignal, also null unless its status is 'ok' and its basis is verified.
+ */
+export function navGapBps(priceUsd: number, nav: number | NavSignal | null): number | null {
+  let navUsd: number | null;
+  if (typeof nav === 'number') navUsd = nav;
+  else if (nav && nav.status === 'ok' && !nav.basisUnverified) navUsd = nav.navUsd;
+  else return null;
+  if (navUsd === null || !Number.isFinite(navUsd) || navUsd <= 0) return null;
+  if (typeof priceUsd !== 'number' || !Number.isFinite(priceUsd) || priceUsd <= 0) return null;
+  const x = (priceUsd / navUsd - 1) * 10_000;
+  const r = Math.sign(x) * Math.round(Math.abs(x));
+  return r === 0 ? 0 : r;
+}

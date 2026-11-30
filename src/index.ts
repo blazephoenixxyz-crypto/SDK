@@ -62,6 +62,12 @@ export {
 } from './crossChain.js';
 export { toJSON, type Jsonify } from './json.js';
 export { resilientFetch, singleflight, type RetryOptions } from './resilience.js';
+export {
+  stockGuardNav, proofOfStockIssuer, thirdPartySignals, navGapBps,
+  THIRD_PARTY_LABEL, THIRD_PARTY_NOTE, THIRD_PARTY_TIMEOUT_MS, STOCKGUARD_BOARD_URL, PROOF_OF_STOCK_VERIFY_URL,
+  type ThirdPartyFetch, type ThirdPartyOptions, type NavSignal, type NavStatus, type IssuerSignal, type IssuerStatus,
+  type ThirdPartySignals,
+} from './thirdParty.js';
 export type {
   Address, Hex, ChainRef, TokenRef, Leg, Hop, Route, Preview, Verdict, QuoteChecks,
   QuoteRequest, Quote, ExactQuote, TxRequest, SwapRequest, ApprovalStep, SwapPlan,
