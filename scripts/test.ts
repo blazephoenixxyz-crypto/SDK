@@ -2497,6 +2497,11 @@ console.log('crossChain · crossChainPrice / crossChainAverage (RPC)');
 //   m3 stockGuardNav falls back to a row by symbol                 -> 'tp no symbol fallback' goes red
 //   m4 a module cache remembers an unavailable result              -> 'tp no cache' goes red
 //   m5 a NAV result spreads the provider row                       -> 'tp golden forbidden keys' + 'tp exact NAV keys' go red
+//   m6 getJson drops the User-Agent in Node                         -> 'tp golden request init' + 'tp user-agent node' go red
+//   m7 the User-Agent is also sent when a document exists (browser) -> 'tp user-agent browser' goes red
+//   m8 USER_AGENT version drifts from package.json                  -> 'tp user-agent version' + 'tp golden request init' go red
+// Not tested: a runtime without `process` (a browser without document stub); the `document` stub
+// stands in for the browser.
 console.log('thirdParty');
 {
   const tp = await import('../src/thirdParty.js');
@@ -2545,7 +2550,9 @@ console.log('thirdParty');
         if (c.expectRequest) eq(`tp golden request url ${c.name}`, reqs[0]?.url, c.expectRequest.url);
         const bad = forbiddenReq.filter((x) => (reqs[0]?.url ?? '').toLowerCase().includes(x));
         check(`tp golden request carries nothing of the caller ${c.name}`, bad.length === 0, bad.join(','));
-        eq(`tp golden request init is only a signal ${c.name}`, Object.keys(reqs[0]?.init ?? {}), ['signal']);
+        eq(`tp golden request init is the signal and the User-Agent ${c.name}`,
+          [Object.keys(reqs[0]?.init ?? {}), reqs[0]?.init.headers, reqs[0]?.init.signal instanceof AbortSignal],
+          [['signal', 'headers'], { 'user-agent': 'BlazePhoenix/1.9.0 (sdk)' }, true]);
       }
     }
   }
@@ -2565,6 +2572,29 @@ console.log('thirdParty');
       [`${tp.PROOF_OF_STOCK_VERIFY_URL}?chain=base&address=${addr.toLowerCase()}`]);
     const all = [...okNav.reqs, ...okPos.reqs].map((r) => r.url + JSON.stringify(Object.keys(r.init))).join(' ');
     check('tp privacy extra caller fields never sent', !/1111111111|1000|buy|rpc\.example/.test(all), all);
+  }
+
+  // User-Agent: in Node exactly one header naming BlazePhoenix; with a document (a browser) none,
+  // because User-Agent is not CORS-safelisted and would force a preflight.
+  {
+    const addr = '0xb200000000000000000000C2e324d24d7eEcd1fb';
+    const pkg = JSON.parse(readFileSync('package.json', 'utf8')).version;
+    eq('tp user-agent version equals package.json', [tp.USER_AGENT, tp.USER_AGENT === `BlazePhoenix/${pkg} (sdk)`], ['BlazePhoenix/1.9.0 (sdk)', true]);
+    const shape = (r: Req) => [Object.keys(r.init), r.init.headers ?? null];
+    const node = [served(golden.stockguard.cases[0].response), served(golden.proofofstock.cases[0].response)];
+    await tp.stockGuardNav({ chainId: 8453, address: addr, fetch: node[0]!.fetch });
+    await tp.proofOfStockIssuer({ chainId: 8453, address: addr, fetch: node[1]!.fetch });
+    eq('tp user-agent node: init is exactly signal + user-agent', node.flatMap((x) => x.reqs.map(shape)),
+      Array(2).fill([['signal', 'headers'], { 'user-agent': 'BlazePhoenix/1.9.0 (sdk)' }]));
+    const g = globalThis as { document?: unknown };
+    const had = 'document' in g;
+    g.document = {};
+    const web = [served(golden.stockguard.cases[0].response), served(golden.proofofstock.cases[0].response)];
+    try {
+      await tp.stockGuardNav({ chainId: 8453, address: addr, fetch: web[0]!.fetch });
+      await tp.proofOfStockIssuer({ chainId: 8453, address: addr, fetch: web[1]!.fetch });
+    } finally { if (!had) delete g.document; }
+    eq('tp user-agent browser: init is exactly the signal', web.flatMap((x) => x.reqs.map(shape)), Array(2).fill([['signal'], null]));
   }
 
   // m3: the board row is found by address only, never by a symbol a caller (or an impostor) carries.

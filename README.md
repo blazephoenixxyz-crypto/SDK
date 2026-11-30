@@ -400,7 +400,8 @@ navGapBps(354.17, s.stockguard); // your price vs the NAV, bps; null unless stat
   The request carries the chain name and the token address, nothing else.
 - **Never throws.** A network error, a timeout (one 4 s deadline, `timeoutMs` to change it), an
   HTTP error or a reply of an unexpected shape is `status: 'unavailable'`. Nothing is cached.
-- **Nothing about you is sent:** no headers, no wallet, amount, side or RPC URL. Fields are copied
+- **Nothing about you is sent:** no wallet, amount, side or RPC URL. In Node the one header is
+  `User-Agent: BlazePhoenix/1.9.0 (sdk)`; in a browser none is added (the browser sends its own). Fields are copied
   one by one; the providers' own grades and recommended actions are never passed through.
 - `navGapBps(priceUsd, nav)` is `(price / nav - 1) * 10000`, rounded half away from zero.
 

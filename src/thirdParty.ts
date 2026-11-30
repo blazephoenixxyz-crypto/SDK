@@ -8,7 +8,9 @@
  * - Never throws. Any failure (network, timeout, HTTP status, bad JSON, unexpected shape)
  *   becomes `status: 'unavailable'`.
  * - Sends nothing about you. StockGuard gets one fixed URL (no address); Proof of Stock gets the
- *   chain name and the token address only. No headers, no wallet, amount, side or RPC.
+ *   chain name and the token address only. No wallet, amount, side or RPC. In Node the one
+ *   header is a User-Agent naming BlazePhoenix (`USER_AGENT`); in a browser no header is added
+ *   (User-Agent is not CORS-safelisted and would force a preflight), the browser sends its own.
  * - Copies fields one by one. Provider rows carry advice-like fields (grades, recommended
  *   actions, alert flags, on-chain breaker state); none of them is ever passed through.
  * - No module state: no cache, so a failure is never remembered.
@@ -36,10 +38,14 @@ const POS_CHAINS: Readonly<Record<number, { chain: string; issuer: string }>> = 
 /** Impostor kinds strong enough to report; anything else (e.g. weak_lookalike) is not_listed. */
 const STRONG_IMPOSTOR_KINDS = new Set(['registry_symbol', 'issuer_name_suffix', 'registry_name']);
 
-/** The only part of `fetch` this module uses; `init` is always exactly `{ signal }`. */
+/** Sent from Node only, never from a browser. The version is kept equal to package.json by the tests. */
+export const USER_AGENT = 'BlazePhoenix/1.9.0 (sdk)';
+
+/** The only part of `fetch` this module uses; `init` is exactly `{ signal }` in a browser and
+ *  `{ signal, headers: { 'user-agent': USER_AGENT } }` in Node. */
 export type ThirdPartyFetch = (
   url: string,
-  init: { signal: AbortSignal },
+  init: { signal: AbortSignal; headers?: Record<string, string> },
 ) => Promise<{ status: number; redirected?: boolean; text(): Promise<string> }>;
 
 export interface ThirdPartyOptions {
@@ -104,6 +110,12 @@ const str = (v: unknown): string | null => (typeof v === 'string' ? v : null);
 const isObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 
+/** Node and not a browser, decided at each call (a bundle can run in either). */
+function nodeRuntime(): boolean {
+  const g = globalThis as { process?: { versions?: { node?: unknown } }; document?: unknown };
+  return typeof g.process?.versions?.node === 'string' && typeof g.document === 'undefined';
+}
+
 /** GET `url` and parse JSON. Returns null on any failure; never throws. */
 async function getJson(url: string, o: ThirdPartyOptions): Promise<unknown> {
   const timeoutMs = o.timeoutMs ?? THIRD_PARTY_TIMEOUT_MS;
@@ -117,7 +129,9 @@ async function getJson(url: string, o: ThirdPartyOptions): Promise<unknown> {
     if (typeof f !== 'function') return null;
     const body = await Promise.race([
       (async () => {
-        const res = await f(url, { signal: controller.signal });
+        const res = await f(url, nodeRuntime()
+          ? { signal: controller.signal, headers: { 'user-agent': USER_AGENT } }
+          : { signal: controller.signal });
         if (res.status !== 200 || res.redirected === true) return null;
         return res.text();
       })(),
