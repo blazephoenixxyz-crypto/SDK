@@ -9,8 +9,9 @@ reproduce, and your assessment of severity. We aim to acknowledge a report withi
 
 ## Scope
 
-Four surfaces are in scope until the campaign closes on **4 December 2026, 23:59
-UTC**. The campaign page,
+The programme now focuses on the developer surfaces: the public API, the MCP
+server and agent surfaces, the SDK and the Hermes plugin. These four are in scope
+through the close on **4 December 2026, 23:59 UTC**. The campaign page,
 [blazephoenix.xyz/bounty](https://blazephoenix.xyz/bounty), carries the same list.
 
 | Surface | What is covered | Hunt for | Source |
@@ -20,11 +21,11 @@ UTC**. The campaign page,
 | SDK and calldata | `@blazephoenix/sdk`, and the route and calldata the API, MCP server and front end hand to integrators. | Calldata that encodes a different recipient, token, amount or minimum than the caller asked for. | [SDK](https://github.com/blazephoenixxyz-crypto/SDK) |
 | Hermes plugin | The `blazephoenix` plugin for Hermes Agent and its tools `blazephoenix_quote`, `blazephoenix_verify_calldata`, `blazephoenix_usd_value` and `blazephoenix_chains`. | A quote or calldata the plugin accepts although it differs from what your own node returned or from what the user asked for. | [blazephoenix-hermes-plugin](https://github.com/blazephoenixxyz-crypto/blazephoenix-hermes-plugin) |
 
-The DEX aggregator, the staking engine and the website are no longer in scope.
-Reports on them submitted before the campaign page announced this change are
-still assessed under the published method. Later reports on them are welcome as responsible disclosure,
-without an award. Safe harbour covers good-faith research on every surface,
-these included, carried out up to the close.
+The DEX, staking and website phase of the programme has concluded. Reports on
+those surfaces submitted before the campaign page announced this focus are
+assessed under the published method; later ones are welcome as responsible
+disclosure, outside the award table. Safe harbour covers good-faith research on
+all six surfaces through the close.
 
 ## Out of scope
 
