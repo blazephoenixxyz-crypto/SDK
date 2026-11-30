@@ -15,6 +15,7 @@ import {
 } from '../src/constants.js';
 import { EMBEDDED_DEPLOYMENTS, featuresOf, matchesSelector } from '../src/deployments.js';
 import { Registry } from '../src/registry.js';
+import { fromCoinGecko } from '../src/find/sources.js';
 import { RpcRouter, isAllowedRpcUrl, redact, rpcFromEnv, scrubUrls } from '../src/rpc.js';
 import {
   decodeSwapExactIn, encodeSwapExactIn, minOutFor, tightenMinOut, verifySwapExactIn,
@@ -259,6 +260,58 @@ console.log('registry');
   const t1 = Date.now();
   await new Registry({ mode: 'auto', url: 'https://registry-mirror.example/api/deployments', fetchFn: hang, timeoutMs: 200, onWarning: () => {} }).ready();
   check('ready(): an unreachable site delays the first call by at most timeoutMs', Date.now() - t1 < 1_000 && timeouts.length === 1);
+
+  // A registry that sends its headers and then stalls its body must not hold ready() past the
+  // deadline: resilientFetch stops its timer at the headers, so the body needs one of its own.
+  // Red on ee9e99d (registry awaited res.json() with no deadline: the race below reports 'hung').
+  // Mutant: registry reads `await res.json()` instead of readJson(res, ...) -> hung (red).
+  // Mutant: readJson returns `await res.json()` without the race -> hung (red).
+  // Mutant: readJson drops the cancel of a non-2xx body -> the 404/500 rows go red.
+  const raceHang = async (p: Promise<unknown>, ms: number): Promise<'done' | 'hung'> => {
+    let tm: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([p.then(() => 'done' as const), new Promise<'hung'>((r) => { tm = setTimeout(() => r('hung'), ms); })]);
+    } finally { clearTimeout(tm); }
+  };
+  const bodyRows: Array<[string, (c: ReadableStreamDefaultController<Uint8Array>) => void]> = [
+    ['no byte', () => {}],
+    ['a partial document', (c) => c.enqueue(new TextEncoder().encode('{"schema":1,"vers'))],
+  ];
+  for (const [label, start] of bodyRows) {
+    const stallWarn: string[] = [];
+    const stallFetch = (async () => new Response(new ReadableStream<Uint8Array>({ start }), { status: 200 })) as unknown as typeof fetch;
+    const r = new Registry({ mode: 'auto', url: `https://registry-stall.example/${label.length}`, fetchFn: stallFetch, timeoutMs: 200, onWarning: (m) => stallWarn.push(m) });
+    const t2 = Date.now();
+    const out = await raceHang(r.ready(), 2_000);
+    check(`ready(): a body that stalls after ${label} fails by name within the deadline`,
+      out === 'done' && Date.now() - t2 < 1_000 && stallWarn.some((m) => m.includes('body not read within 200 ms')), `${out} ${stallWarn.join(' | ')}`);
+  }
+  {
+    // Control: a slow body that completes inside the deadline is merged.
+    const slowBody = (async () => new Response(new ReadableStream<Uint8Array>({
+      start(c) {
+        setTimeout(() => { c.enqueue(new TextEncoder().encode(JSON.stringify({ schema: 1, versions: [{ version: '2.0.0', status: 'live', chains: { 10: V2 } }] }))); c.close(); }, 50);
+      },
+    }), { status: 200 })) as unknown as typeof fetch;
+    const r = new Registry({ mode: 'auto', remoteVersions: true, url: 'https://registry-slow.example/r', fetchFn: slowBody, timeoutMs: 500, onWarning: () => {} });
+    const out = await raceHang(r.ready(), 2_000);
+    check('ready(): a body that completes inside the deadline is merged (control)', out === 'done' && r.resolve(10).version === '2.0.0', out);
+  }
+  // A refused answer is not read: its body is cancelled so the connection is released.
+  for (const status of [404, 500, 200]) {
+    let cancelled = 0;
+    const body = new ReadableStream<Uint8Array>({
+      start(c) { if (status === 200) { c.enqueue(new TextEncoder().encode('{"schema":1,"versions":[]}')); c.close(); } },
+      cancel() { cancelled++; },
+    });
+    const fetchFn = (async () => new Response(body, { status })) as unknown as typeof fetch;
+    await raceHang(new Registry({ mode: 'auto', url: `https://registry-status.example/${status}`, fetchFn, timeoutMs: 200, onWarning: () => {} }).ready(), 2_000);
+    let cgCancelled = 0;
+    const cgFetch = (async () => new Response(new ReadableStream<Uint8Array>({ cancel() { cgCancelled++; } }), { status: status === 200 ? 404 : status })) as unknown as typeof fetch;
+    const cg = status === 200 ? undefined : await raceHang(fromCoinGecko(cgFetch, 'USDC', 8453), 2_000);
+    if (status === 200) check('registry: a 200 body is read, not cancelled (control)', cancelled === 0, String(cancelled));
+    else check(`registry and CoinGecko: an HTTP ${status} body is cancelled, not read`, cancelled === 1 && cgCancelled >= 1 && cg === 'done', `${cancelled} ${cgCancelled} ${cg}`);
+  }
 
   // Two clients in one process: one download, but BOTH registries learn the new addresses.
   let downloads = 0;

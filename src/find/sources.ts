@@ -1,7 +1,7 @@
 // Third-party indexes that PROPOSE candidate addresses for a name or ticker. They are a point of
 // trust: they decide which addresses are looked at, never what is said about one (every field of
 // a candidate is read on the caller's RPC). A failed source is listed, never hidden.
-import { resilientFetch, type RetryOptions } from '../resilience.js';
+import { readJson, resilientFetch, type RetryOptions } from '../resilience.js';
 import { skeleton } from '../text.js';
 
 export interface SourceStatus { name: 'onchain' | 'coingecko' | 'dexscreener'; ok: boolean; error?: string; note?: string }
@@ -19,15 +19,8 @@ const RETRY: RetryOptions = { retries: 1, timeoutMs: 10_000 };
 
 async function getJson(fetchFn: typeof fetch, url: string): Promise<any> {
   const res = await resilientFetch(fetchFn, url, { headers: { accept: 'application/json' } }, RETRY);
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  // resilientFetch stops its timer at the headers: the body gets the same deadline, so an index
-  // that stalls its body fails by name instead of holding the whole lookup.
-  const ms = RETRY.timeoutMs!;
-  const body = res.json();
-  body.catch(() => {});
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`body not read within ${ms} ms`)), ms); });
-  try { return await Promise.race([body, late]); } finally { clearTimeout(timer); }
+  // The body gets the same deadline, so an index that stalls its body fails by name.
+  return readJson(res, RETRY.timeoutMs!);
 }
 
 const why = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 200);

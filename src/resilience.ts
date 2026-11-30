@@ -97,6 +97,21 @@ export async function resilientFetch(
   throw lastErr instanceof Error ? lastErr : new Error('request failed');
 }
 
+/** Read a JSON body within `ms`. resilientFetch stops its timer at the headers, so a source that
+ *  stalls its body would otherwise hold the caller with no deadline. A non-2xx answer is not read:
+ *  its body is cancelled so the connection is released. */
+export async function readJson(res: Response, ms: number): Promise<unknown> {
+  if (!res.ok) {
+    res.body?.cancel().catch(() => {});
+    throw new Error(`HTTP ${res.status}`);
+  }
+  const body = res.json();
+  body.catch(() => {});
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`body not read within ${ms} ms`)), ms); });
+  try { return await Promise.race([body, late]); } finally { clearTimeout(timer); }
+}
+
 /** Test hook. */
 export function __resetResilience(): void {
   INFLIGHT.clear();

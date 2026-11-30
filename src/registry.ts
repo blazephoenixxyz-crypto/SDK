@@ -21,7 +21,7 @@ import {
 } from './deployments.js';
 import { DEPLOYMENTS_URL, SUPPORTED_CHAIN_IDS, tryResolveChain, type SupportedChainId } from './constants.js';
 import { BlazeError } from './errors.js';
-import { resilientFetch, singleflight } from './resilience.js';
+import { readJson, resilientFetch, singleflight } from './resilience.js';
 import type { Address } from './types.js';
 
 export type DeploymentSource = 'embedded' | 'remote' | 'override';
@@ -135,8 +135,7 @@ export class Registry {
         const res = await resilientFetch(this.fetchFn!, this.url, { headers: { accept: 'application/json' } }, {
           retries: 0, timeoutMs: this.timeoutMs,
         });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const body = (await res.json()) as unknown;
+        const body = await readJson(res, this.timeoutMs);
         // The site wraps nothing today, but accept { registry: … } too.
         return body && typeof body === 'object' && 'registry' in (body as object)
           ? (body as { registry: unknown }).registry : body;
