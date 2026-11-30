@@ -22,10 +22,10 @@ through the close on **4 December 2026, 23:59 UTC**. The campaign page,
 | Hermes plugin | The `blazephoenix` plugin for Hermes Agent and its tools `blazephoenix_quote`, `blazephoenix_verify_calldata`, `blazephoenix_usd_value` and `blazephoenix_chains`. | A quote or calldata the plugin accepts although it differs from what your own node returned or from what the user asked for. | [blazephoenix-hermes-plugin](https://github.com/blazephoenixxyz-crypto/blazephoenix-hermes-plugin) |
 
 The DEX, staking and website phase of the programme has concluded. Reports on
-those surfaces submitted before the campaign page announced this focus are
-assessed under the published method; later ones are welcome as responsible
-disclosure, outside the award table. Safe harbour covers good-faith research on
-all six surfaces through the close.
+the DEX, staking or website submitted before 1 December 2026, 00:00 UTC remain
+eligible under the published table; reports submitted after that are handled as
+responsible disclosure, outside the table. Safe harbour covers good-faith
+research on all six surfaces through the close.
 
 ## Out of scope
 
