@@ -744,6 +744,30 @@ console.log('client · 1.x');
     () => blaze.quote({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amount: '2', amountIn: 10n ** 18n }), 'bad_request');
   check('amount and amountIn that agree are accepted',
     (await blaze.quote({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amount: '1', amountIn: 10n ** 18n })).amountIn === 10n ** 18n);
+  // `amount` (human units) is a decimal string. A number, bigint, boolean or object used to reach `.trim()` and fail
+  // with a bare "amount.trim is not a function"; it is still refused, now with a message that names the fix.
+  // Red on de887ce (message check). Mutants: drop the typeof guard in toBaseUnits (message red);
+  // pass `String(req.amount)` to toBaseUnits in amountOf (1, 1.5 and 0.1 + 0.2 then quote: refusal red).
+  {
+    const { toBaseUnits } = await import('../src/erc20.js');
+    const NOT_STRING = /amount must be a decimal string such as "1\.5", got a /;
+    const shapes: [string, unknown][] = [
+      ['1', 1], ['1.5', 1.5], ['0.1 + 0.2', 0.1 + 0.2], ['2^53 + 2', 2 ** 53 + 2], ['1e21', 1e21], ['NaN', NaN],
+      ['1n', 1n], ['true', true], ['an object printing "1"', { toString: () => '1' }],
+    ];
+    for (const [label, amount] of shapes) {
+      for (const [path, extra] of [['amount alone', {}], ['amount with amountIn', { amountIn: 10n ** 18n }]] as const) {
+        let why = 'did not throw';
+        try { await blaze.quote({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amount: amount as never, ...extra }); }
+        catch (e) { why = `${e instanceof BlazeError ? e.code : (e as Error)?.name}: ${(e as Error)?.message}`; }
+        check(`quote(${path}, amount ${label}) → bad_request naming the decimal string`, why.startsWith('bad_request: ') && NOT_STRING.test(why), why);
+      }
+      let direct = 'did not throw';
+      try { toBaseUnits(amount as never, 18); } catch (e) { direct = (e as Error).message; }
+      check(`toBaseUnits(${label}) names the decimal string`, NOT_STRING.test(direct), direct);
+    }
+    eq('toBaseUnits(" 1.5 ") still parses a padded string (control)', toBaseUnits(' 1.5 ', 6), 1_500_000n);
+  }
 
   const { provider: wrong } = mockProvider({ chainId: 1 });
   await throwsCode('node on the wrong chain → rpc_chain_mismatch',
