@@ -286,7 +286,10 @@ export class BlazePhoenix {
     let v: bigint;
     if (req.amountIn !== undefined && req.amountIn !== null && req.amountIn !== '') {
       if (typeof req.amountIn === 'bigint') v = req.amountIn;
-      else if (INT.test(String(req.amountIn).trim())) v = BigInt(String(req.amountIn).trim());
+      // A number past 2^53 has already lost digits but still prints as plain digits (until 1e21).
+      else if (typeof req.amountIn === 'number' && !Number.isSafeInteger(req.amountIn)) {
+        throw new BlazeError('bad_request', 'amountIn as a number must be a safe integer — pass a bigint or a decimal string');
+      } else if (INT.test(String(req.amountIn).trim())) v = BigInt(String(req.amountIn).trim());
       else throw new BlazeError('bad_request', 'amountIn must be an integer in base units — use `amount` for human units ("1.5")');
       // Both spellings of the amount in one request must agree: no silent precedence.
       if (req.amount !== undefined && req.amount !== null && req.amount !== '') {
@@ -325,6 +328,9 @@ export class BlazePhoenix {
     if (req.userMinOut !== undefined && req.userMinOut !== '') {
       const s = String(req.userMinOut).trim();
       if (typeof req.userMinOut !== 'bigint' && !INT.test(s)) throw new BlazeError('bad_request', 'userMinOut must be an integer in base units');
+      if (typeof req.userMinOut === 'number' && !Number.isSafeInteger(req.userMinOut)) {
+        throw new BlazeError('bad_request', 'userMinOut as a number must be a safe integer — pass a bigint or a decimal string');
+      }
       userMinOut = BigInt(req.userMinOut);
     }
     return { tIn, tOut, amountIn, userMinOut };

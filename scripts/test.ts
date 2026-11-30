@@ -1617,6 +1617,25 @@ for (const leak of LEAKS) {
     await throwsCode(`buildSwap(exact ${JSON.stringify(exact)}) → bad_request`,
       () => blaze.buildSwap({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 1n, recipient: EVIL, exact: exact as never }), 'bad_request');
   }
+  // 7092 — a JS number above 2^53 has already lost digits, yet String(n) is plain digits until 1e21 and passes the
+  // INT pattern of client.ts, so the SDK quoted and signed for a rounded amount. 1e21 and above print as 1e+21 and were refused.
+  // Red on 5950aa3. Mutant: drop the Number.isSafeInteger guards in amountOf and pair (amountIn and userMinOut).
+  {
+    const INT_SRC = readFileSync(new URL('../src/client.ts', import.meta.url), 'utf8');
+    check('C11 fact: client.ts INT is /^\\d{1,78}$/', INT_SRC.includes('const INT = /^\\d{1,78}$/;'));
+    const INT = /^\d{1,78}$/;
+    eq('C11 fact: 2^53 < n < 1e21 prints as digits and passes INT; 1e21 does not',
+      [2 ** 53 + 2, 9007199254740993, 1e20, 1e21].map((n) => INT.test(String(n))), [true, true, true, false]);
+    eq('C11 fact: 9007199254740993 as a number is already 9007199254740992', String(9007199254740993), '9007199254740992');
+    for (const n of [2 ** 53, 2 ** 53 + 2, 1e20, 1e21, 1.5, -1, Number.NaN]) {
+      await throwsCode(`quote(amountIn ${n} as a number) → bad_request`,
+        () => blaze.quote({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amountIn: n as never }), 'bad_request');
+      await throwsCode(`buildSwap(userMinOut ${n} as a number) → bad_request`,
+        () => blaze.buildSwap({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 1n, recipient: EVIL, userMinOut: n as never }), 'bad_request');
+    }
+    const q = await blaze.quote({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 2 ** 53 - 1 as never });
+    eq('a safe integer number amountIn still quotes, exactly (control)', q.amountIn, 2n ** 53n - 1n);
+  }
 }
 // 4731 — decodeRevertData reports a `code` only for an enumerated protocol error or a Panic.
 {
