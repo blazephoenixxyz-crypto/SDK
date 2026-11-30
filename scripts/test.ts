@@ -130,6 +130,13 @@ eq('redact hides the key path', redact('https://base-mainnet.example.com/v2/SECR
 eq('scrubUrls hides every URL inside a sentence',
   scrubUrls('HTTP request failed.\n\nStatus: 401\nURL: http://127.0.0.1:46071/v2/sk-SECRET\nRequest body: {"method":"eth_chainId"}'),
   'HTTP request failed.\n\nStatus: 401\nURL: http://127.0.0.1:46071/…\nRequest body: {"method":"eth_chainId"}');
+// A URL that reaches the message JSON-escaped (`https:\/\/`) or percent-encoded (`https%3A%2F%2F`) still carries the key.
+// Red on 5950aa3: the scheme pattern only knew a literal `://`, so both forms went out whole.
+// Mutant: scrubUrls back to /\b(?:https?|wss?):\/\/[^\s"'<>]+/gi (red: both checks below and the two encoded LEAKS rows).
+for (const u of ['https:\\/\\/base-mainnet.example.com\\/v2\\/SECRETKEY', 'wss:\\/\\/node.example.com\\/ws\\/SECRETKEY', 'https%3A%2F%2Fbase-mainnet.example.com%2Fv2%2FSECRETKEY', 'HTTP%3a%2f%2fnode.example.com%2fv2%2fSECRETKEY']) {
+  const out = scrubUrls(`{"error":"bad gateway","url":"${u}"}`);
+  check(`scrubUrls hides an escaped or encoded URL (${u.slice(0, 12)})`, !out.includes('SECRETKEY') && out.startsWith('{"error":"bad gateway","url":"'), out);
+}
 {
   // A node that fails the way an HTTP transport does: its error text quotes the URL it called.
   const leaky = { request: async () => { throw new Error('HTTP request failed.\n\nStatus: 401\nURL: https://base-mainnet.example.com/v2/SECRETKEY\nRequest body: {}'); } };
@@ -1445,6 +1452,8 @@ const LEAKS = [
   'HTTP request failed.\n\nURL: https://base-mainnet.example.com/v2/SECRETKEY\nRequest body: {}\nDetails: fetch failed',
   'HTTP request failed.\n\nStatus: 429\nURL: https://base-mainnet.example.com/v2/SECRETKEY\nDetails: rate limit',
   'The request took too long to respond.\n\nURL: https://base-mainnet.example.com/v2/SECRETKEY\nDetails: TimeoutError',
+  'JSON-escaped URL in a body.\n\n{"url":"https:\\/\\/base-mainnet.example.com\\/v2\\/SECRETKEY"}',
+  'Percent-encoded URL in a body.\n\nnext=https%3A%2F%2Fbase-mainnet.example.com%2Fv2%2FSECRETKEY',
 ];
 function causeText(e: unknown): string {
   const out: string[] = [];

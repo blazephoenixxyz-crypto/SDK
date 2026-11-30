@@ -82,7 +82,12 @@ export function redact(url: string): string {
 /** Every URL inside a message, redacted. A transport's error text quotes the URL it called,
  *  key and all, so a message is scrubbed before it leaves the router. */
 export function scrubUrls(text: string): string {
-  return text.replace(/\b(?:https?|wss?):\/\/[^\s"'<>]+/gi, (m) => redact(m));
+  // `://` also reaches a message JSON-escaped (`:\/\/`) or percent-encoded (`%3A%2F%2F`).
+  return text.replace(/\b(?:https?|wss?)(?::(?:\\?\/){2}|%3A%2F%2F)[^\s"'<>]+/gi, (m) => {
+    let u = m.replace(/\\\//g, '/');
+    try { u = /%3A%2F%2F/i.test(u) ? decodeURIComponent(u) : u; } catch { return '<invalid url>'; }
+    return redact(u);
+  });
 }
 
 export function transportFrom(src: RpcSource, opts: TransportOptions = {}): Transport {
