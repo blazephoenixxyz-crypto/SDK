@@ -387,7 +387,7 @@ import { thirdPartySignals, navGapBps } from '@blazephoenix/sdk';
 const s = await thirdPartySignals({ chainId: 8453, address: '0xb200000000000000000000C2e324d24d7eEcd1fb' });
 s.stockguard.status;   // 'ok' | 'no_nav' | 'market_closed' | 'stale' | 'unavailable' | 'unsupported_chain'
 s.proofofstock.status; // 'listed' | 'impostor' | 'not_listed' | 'unavailable' | 'unsupported_chain'
-navGapBps(354.17, s.stockguard); // your price vs the NAV, bps; null unless status is 'ok'
+navGapBps(354.17, s.stockguard); // your price vs the NAV, bps; null unless status is 'ok' and basisUnverified is false
 ```
 
 - **StockGuard** (`stockGuardNav`, Base): a NAV reference for tokenized stocks. StockGuard describes
@@ -400,10 +400,14 @@ navGapBps(354.17, s.stockguard); // your price vs the NAV, bps; null unless stat
   The request carries the chain name and the token address, nothing else.
 - **Never throws.** A network error, a timeout (one 4 s deadline, `timeoutMs` to change it), an
   HTTP error or a reply of an unexpected shape is `status: 'unavailable'`. Nothing is cached.
-- **Nothing about you is sent:** no wallet, amount, side or RPC URL. In Node the one header is
-  `User-Agent: BlazePhoenix/1.9.0 (sdk)`; in a browser none is added (the browser sends its own). Fields are copied
+- **No data of yours in the request:** no wallet, amount, side or RPC URL. Like any HTTP request,
+  it reaches the provider from your IP address. In Node the one header is
+  `User-Agent: BlazePhoenix/1.9.0 (sdk)`; in a browser none is added (the browser sends its own).
+  Redirects are refused, not followed. Fields are copied
   one by one; the providers' own grades and recommended actions are never passed through.
-- `navGapBps(priceUsd, nav)` is `(price / nav - 1) * 10000`, rounded half away from zero.
+- `navGapBps(priceUsd, nav)` is `(price - nav) * 10000 / nav`, rounded half away from zero; `null` when
+  it is not finite. StockGuard can answer `ok` with an unverified basis (`basisUnverified: true`);
+  the gap is then `null`.
 
 ## Errors
 

@@ -26,11 +26,16 @@
   and the Phoenix Check never request them and are byte-identical whether the providers answer,
   fail or hang (a test pins it, with a `fetch` tripwire around `quote()`).
 - They never throw: network errors, timeouts (one 4 s deadline for headers and body), HTTP errors
-  and unexpected shapes are `status: 'unavailable'`. No cache, nothing about the caller in the
-  request (in Node one header, `User-Agent: BlazePhoenix/1.9.0 (sdk)`; none added in a browser); StockGuard gets one fixed URL and the row is found by address locally. Fields
-  are copied one by one, so the providers' grades and recommended actions never pass through.
-- `navGapBps` rounds half away from zero; other BlazePhoenix clients round the same way.
-- A golden fixture (`test/fixtures/thirdparty-golden.json`, 28 cases) is byte-identical across
+  and unexpected shapes are `status: 'unavailable'`. Redirects are refused, not followed. No
+  cache; no wallet, amount, side or RPC URL in the request (in Node one header,
+  `User-Agent: BlazePhoenix/1.9.0 (sdk)`; none added in a browser); the providers see the IP
+  address the request comes from, as with any HTTP request. StockGuard gets one fixed URL and the
+  row is found by address locally. Fields are copied one by one, so the providers' grades and
+  recommended actions never pass through.
+- `navGapBps` is `(price - nav) * 10000 / nav`, rounded half away from zero (an exact half such as
+  19999 over 20000 stays exact), and `null` when not finite or when the NAV signal is not `ok` with
+  a verified basis; other BlazePhoenix clients compute and round the same way.
+- A golden fixture (`test/fixtures/thirdparty-golden.json`, 31 cases) is byte-identical across
   the BlazePhoenix SDK, MCP and Hermes plugin. The "no shipped RPC" test admits the two provider
   hosts in `src/thirdParty.ts` only.
 - `CITATION.cff` brought up to date (it still said 1.5.0).

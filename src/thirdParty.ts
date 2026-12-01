@@ -7,12 +7,14 @@
  *   and its result never changes a quote, a route or the Phoenix Check.
  * - Never throws. Any failure (network, timeout, HTTP status, bad JSON, unexpected shape)
  *   becomes `status: 'unavailable'`.
- * - Sends nothing about you. StockGuard gets one fixed URL (no address); Proof of Stock gets the
- *   chain name and the token address only. No wallet, amount, side or RPC. In Node the one
+ * - Sends no data of yours. StockGuard gets one fixed URL (no address); Proof of Stock gets the
+ *   chain name and the token address only. No wallet, amount, side or RPC (each provider still
+ *   sees the IP address the request comes from, as with any HTTP request). In Node the one
  *   header is a User-Agent naming BlazePhoenix (`USER_AGENT`); in a browser no header is added
  *   (User-Agent is not CORS-safelisted and would force a preflight), the browser sends its own.
  * - Copies fields one by one. Provider rows carry advice-like fields (grades, recommended
  *   actions, alert flags, on-chain breaker state); none of them is ever passed through.
+ * - Redirects are refused (`redirect: 'error'`): an answer comes from the URL asked or not at all.
  * - No module state: no cache, so a failure is never remembered.
  */
 
@@ -41,11 +43,11 @@ const STRONG_IMPOSTOR_KINDS = new Set(['registry_symbol', 'issuer_name_suffix', 
 /** Sent from Node only, never from a browser. The version is kept equal to package.json by the tests. */
 export const USER_AGENT = 'BlazePhoenix/1.9.0 (sdk)';
 
-/** The only part of `fetch` this module uses; `init` is exactly `{ signal }` in a browser and
- *  `{ signal, headers: { 'user-agent': USER_AGENT } }` in Node. */
+/** The only part of `fetch` this module uses; `init` is exactly `{ signal, redirect: 'error' }` in a
+ *  browser and `{ signal, headers: { 'user-agent': USER_AGENT }, redirect: 'error' }` in Node. */
 export type ThirdPartyFetch = (
   url: string,
-  init: { signal: AbortSignal; headers?: Record<string, string> },
+  init: { signal: AbortSignal; headers?: Record<string, string>; redirect: 'error' },
 ) => Promise<{ status: number; redirected?: boolean; text(): Promise<string> }>;
 
 export interface ThirdPartyOptions {
@@ -129,10 +131,18 @@ async function getJson(url: string, o: ThirdPartyOptions): Promise<unknown> {
     if (typeof f !== 'function') return null;
     const body = await Promise.race([
       (async () => {
+        // redirect: 'error' refuses a redirect before another host is contacted; `redirected` is the
+        // backstop for an injected fetch that follows one anyway.
         const res = await f(url, nodeRuntime()
-          ? { signal: controller.signal, headers: { 'user-agent': USER_AGENT } }
-          : { signal: controller.signal });
-        if (res.status !== 200 || res.redirected === true) return null;
+          ? { signal: controller.signal, headers: { 'user-agent': USER_AGENT }, redirect: 'error' }
+          : { signal: controller.signal, redirect: 'error' });
+        // Past the deadline nobody waits for this answer: never start reading its body.
+        if (controller.signal.aborted) return null;
+        if (res.status !== 200 || res.redirected === true) {
+          // A refused answer's body is never read: abort so an open body does not hold the connection.
+          controller.abort();
+          return null;
+        }
         return res.text();
       })(),
       deadline,
@@ -169,8 +179,9 @@ function navResult(
  * The row is found by address only (case-insensitive), never by symbol.
  */
 export async function stockGuardNav(o: ThirdPartyOptions): Promise<NavSignal> {
-  const chainId = o.chainId;
-  if (chainId !== STOCKGUARD_CHAIN_ID || typeof o.address !== 'string' || !ADDRESS.test(o.address)) {
+  // One snapshot: the options object is the caller's and may change while the board is read.
+  const { chainId, address } = o;
+  if (chainId !== STOCKGUARD_CHAIN_ID || typeof address !== 'string' || !ADDRESS.test(address)) {
     return navResult('unsupported_chain', 'No NAV reference for this chain or address', chainId);
   }
   const board = await getJson(STOCKGUARD_BOARD_URL, o);
@@ -182,7 +193,7 @@ export async function stockGuardNav(o: ThirdPartyOptions): Promise<NavSignal> {
     checkedAt: generatedAt === null ? null : safeIso(generatedAt),
     providerDisclaimer: str(board.disclaimer),
   };
-  const want = o.address.toLowerCase();
+  const want = address.toLowerCase();
   const row = board.rows.find((r) => isObject(r) && typeof r.address === 'string' && r.address.toLowerCase() === want);
   if (!isObject(row)) {
     return navResult('no_nav', 'No NAV reference for this token', chainId, common);
@@ -230,19 +241,20 @@ function issuerResult(
  * and a symbol it imitates) > not_listed.
  */
 export async function proofOfStockIssuer(o: ThirdPartyOptions): Promise<IssuerSignal> {
-  const chainId = o.chainId;
+  // One snapshot: the request and the identity check below name the same token.
+  const { chainId, address } = o;
   const pos = POS_CHAINS[chainId];
-  if (!pos || typeof o.address !== 'string' || !ADDRESS.test(o.address)) {
+  if (!pos || typeof address !== 'string' || !ADDRESS.test(address)) {
     return issuerResult('unsupported_chain', 'No issuer check for this chain or address', chainId);
   }
-  const url = `${PROOF_OF_STOCK_VERIFY_URL}?chain=${pos.chain}&address=${o.address.toLowerCase()}`;
+  const url = `${PROOF_OF_STOCK_VERIFY_URL}?chain=${pos.chain}&address=${address.toLowerCase()}`;
   const body = await getJson(url, o);
   const base = { chain: pos.chain };
   if (!isObject(body) || typeof body.listed !== 'boolean') {
     return issuerResult('unavailable', 'Issuer check unavailable', chainId, base);
   }
   // Any verdict counts only for the token asked: the answer must name the same chain and address.
-  if (body.chain !== pos.chain || typeof body.address !== 'string' || body.address.toLowerCase() !== o.address.toLowerCase()) {
+  if (body.chain !== pos.chain || typeof body.address !== 'string' || body.address.toLowerCase() !== address.toLowerCase()) {
     return issuerResult('unavailable', 'Issuer check unavailable', chainId, base);
   }
   const checkedAt = str(body.checked_at);
@@ -267,9 +279,11 @@ export async function proofOfStockIssuer(o: ThirdPartyOptions): Promise<IssuerSi
  * Opt-in: nothing calls this for you.
  */
 export async function thirdPartySignals(o: ThirdPartyOptions): Promise<ThirdPartySignals> {
-  const [proofofstock, stockguard] = await Promise.all([proofOfStockIssuer(o), stockGuardNav(o)]);
+  // One snapshot for both children and the aggregate: a caller's later change reaches none of them.
+  const s: ThirdPartyOptions = { ...o };
+  const [proofofstock, stockguard] = await Promise.all([proofOfStockIssuer(s), stockGuardNav(s)]);
   return {
-    chainId: o.chainId,
+    chainId: s.chainId,
     about: 'Extra optional checks by independent teams; they never change the quote or the Phoenix Check.',
     stockguard,
     proofofstock,
@@ -277,10 +291,12 @@ export async function thirdPartySignals(o: ThirdPartyOptions): Promise<ThirdPart
 }
 
 /**
- * Gap of a price over a NAV, in bps: (price / nav - 1) * 10000, rounded half away from zero
- * (Math.sign(x) * Math.round(Math.abs(x))), so +0.5 -> 1 and -0.5 -> -1. Other BlazePhoenix
- * clients round the same way. Returns null unless both numbers are finite and positive; given a
- * NavSignal, also null unless its status is 'ok' and its basis is verified.
+ * Gap of a price over a NAV, in bps: (price - nav) * 10000 / nav, rounded half away from zero
+ * (Math.sign(x) * Math.round(Math.abs(x))), so +0.5 -> 1 and -0.5 -> -1. Computed in that order,
+ * an exact half (19999 over 20000 is -0.5) stays exact; (price / nav - 1) * 10000 loses it.
+ * Other BlazePhoenix clients compute and round the same way. Returns null unless both numbers
+ * are finite and positive and the gap is finite; given a NavSignal, also null unless its status
+ * is 'ok' and its basis is verified.
  */
 export function navGapBps(priceUsd: number, nav: number | NavSignal | null): number | null {
   let navUsd: number | null;
@@ -289,7 +305,8 @@ export function navGapBps(priceUsd: number, nav: number | NavSignal | null): num
   else return null;
   if (navUsd === null || !Number.isFinite(navUsd) || navUsd <= 0) return null;
   if (typeof priceUsd !== 'number' || !Number.isFinite(priceUsd) || priceUsd <= 0) return null;
-  const x = (priceUsd / navUsd - 1) * 10_000;
+  const x = ((priceUsd - navUsd) * 10_000) / navUsd;
+  if (!Number.isFinite(x)) return null;
   const r = Math.sign(x) * Math.round(Math.abs(x));
   return r === 0 ? 0 : r;
 }

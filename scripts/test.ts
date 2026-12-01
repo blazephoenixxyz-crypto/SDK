@@ -2503,6 +2503,14 @@ console.log('crossChain · crossChainPrice / crossChainAverage (RPC)');
 //   m9 the identity check refuses only a listed answer             -> the three '..._is_unavailable' golden cases go red
 //   m10 the identity check skips the chain                          -> 'issuer_not_listed_other_chain_is_unavailable' goes red
 //   m11 a one-byte change in the fixture                            -> 'tp golden fixture sha256' goes red
+//   m12 getJson drops redirect: 'error' from the init                -> 'tp golden request init' + 'tp user-agent node/browser' go red
+//   m13 the non-200 branch returns without controller.abort()        -> 'tp refused answer is aborted' goes red
+//   m14 no `signal.aborted` check before res.text()                  -> 'tp no body read after the deadline' goes red
+//   m15 stockGuardNav reads o.address again after the board arrives  -> 'tp nav: one address snapshot' goes red
+//   m16 the issuer identity check reads o.address after the answer   -> 'tp issuer: one address snapshot' goes red
+//   m17 thirdPartySignals passes `o` itself (no snapshot)            -> 'tp signals: one options snapshot' goes red
+//   m18 navGapBps back to (price / nav - 1) * 10000                  -> 'tp navGapBps exact half-bp ties' goes red
+//   m19 navGapBps without the finite check on the gap                -> 'tp navGapBps null when the gap overflows' goes red
 // Not tested: a runtime without `process` (a browser without document stub); the `document` stub
 // stands in for the browser.
 console.log('thirdParty');
@@ -2553,9 +2561,9 @@ console.log('thirdParty');
         if (c.expectRequest) eq(`tp golden request url ${c.name}`, reqs[0]?.url, c.expectRequest.url);
         const bad = forbiddenReq.filter((x) => (reqs[0]?.url ?? '').toLowerCase().includes(x));
         check(`tp golden request carries nothing of the caller ${c.name}`, bad.length === 0, bad.join(','));
-        eq(`tp golden request init is the signal and the User-Agent ${c.name}`,
-          [Object.keys(reqs[0]?.init ?? {}), reqs[0]?.init.headers, reqs[0]?.init.signal instanceof AbortSignal],
-          [['signal', 'headers'], { 'user-agent': 'BlazePhoenix/1.9.0 (sdk)' }, true]);
+        eq(`tp golden request init is the signal, the User-Agent and redirect: error ${c.name}`,
+          [Object.keys(reqs[0]?.init ?? {}), reqs[0]?.init.headers, reqs[0]?.init.signal instanceof AbortSignal, reqs[0]?.init.redirect],
+          [['signal', 'headers', 'redirect'], { 'user-agent': 'BlazePhoenix/1.9.0 (sdk)' }, true, 'error']);
       }
     }
   }
@@ -2583,12 +2591,12 @@ console.log('thirdParty');
     const addr = '0xb200000000000000000000C2e324d24d7eEcd1fb';
     const pkg = JSON.parse(readFileSync('package.json', 'utf8')).version;
     eq('tp user-agent version equals package.json', [tp.USER_AGENT, tp.USER_AGENT === `BlazePhoenix/${pkg} (sdk)`], ['BlazePhoenix/1.9.0 (sdk)', true]);
-    const shape = (r: Req) => [Object.keys(r.init), r.init.headers ?? null];
+    const shape = (r: Req) => [Object.keys(r.init), r.init.headers ?? null, r.init.redirect];
     const node = [served(golden.stockguard.cases[0].response), served(golden.proofofstock.cases[0].response)];
     await tp.stockGuardNav({ chainId: 8453, address: addr, fetch: node[0]!.fetch });
     await tp.proofOfStockIssuer({ chainId: 8453, address: addr, fetch: node[1]!.fetch });
-    eq('tp user-agent node: init is exactly signal + user-agent', node.flatMap((x) => x.reqs.map(shape)),
-      Array(2).fill([['signal', 'headers'], { 'user-agent': 'BlazePhoenix/1.9.0 (sdk)' }]));
+    eq('tp user-agent node: init is exactly signal + user-agent + redirect: error', node.flatMap((x) => x.reqs.map(shape)),
+      Array(2).fill([['signal', 'headers', 'redirect'], { 'user-agent': 'BlazePhoenix/1.9.0 (sdk)' }, 'error']));
     const g = globalThis as { document?: unknown };
     const had = 'document' in g;
     g.document = {};
@@ -2597,7 +2605,7 @@ console.log('thirdParty');
       await tp.stockGuardNav({ chainId: 8453, address: addr, fetch: web[0]!.fetch });
       await tp.proofOfStockIssuer({ chainId: 8453, address: addr, fetch: web[1]!.fetch });
     } finally { if (!had) delete g.document; }
-    eq('tp user-agent browser: init is exactly the signal', web.flatMap((x) => x.reqs.map(shape)), Array(2).fill([['signal'], null]));
+    eq('tp user-agent browser: init is exactly the signal + redirect: error', web.flatMap((x) => x.reqs.map(shape)), Array(2).fill([['signal', 'redirect'], null, 'error']));
   }
 
   // m3: the board row is found by address only, never by a symbol a caller (or an impostor) carries.
@@ -2678,6 +2686,53 @@ console.log('thirdParty');
     const slow = await tp.stockGuardNav({ ...o, timeoutMs: 2000, fetch: async () => { await new Promise((r) => setTimeout(r, 20)); return { status: 200, text: async () => body }; } });
     eq('tp timeout: 20 ms answer inside a 2 s deadline -> ok', slow.status, 'ok');
     eq('tp default timeout is 4000 ms', tp.THIRD_PARTY_TIMEOUT_MS, 4000);
+    // A refused answer (503, or a redirect) whose body stays open: its request is aborted, so the body
+    // never holds the connection. Control: a 200 inside the deadline is not aborted.
+    for (const [name, res] of [['503', { status: 503 }], ['redirected', { status: 200, redirected: true }]] as const) {
+      let sig: AbortSignal | undefined;
+      const r = await tp.stockGuardNav({ ...o, fetch: async (_u, init) => { sig = init.signal; return { ...res, text: () => never }; } });
+      eq(`tp refused answer is aborted (${name})`, [r.status, sig?.aborted], ['unavailable', true]);
+    }
+    {
+      let sig: AbortSignal | undefined;
+      await tp.stockGuardNav({ ...o, fetch: async (_u, init) => { sig = init.signal; return { status: 200, text: async () => body }; } });
+      eq('tp refused answer is aborted: control, a read 200 is not', sig?.aborted, false);
+    }
+    // An answer whose headers arrive after the deadline: its body is never read.
+    {
+      let reads = 0;
+      const late = await tp.stockGuardNav({ ...o, timeoutMs: 20, fetch: async () => {
+        await new Promise((r) => setTimeout(r, 60));
+        return { status: 200, text: async () => { reads++; return body; } };
+      } });
+      await new Promise((r) => setTimeout(r, 80));
+      eq('tp no body read after the deadline', [late.status, reads], ['unavailable', 0]);
+    }
+  }
+
+  // Snapshots: the options object is the caller's; a change while a request is pending reaches nothing.
+  {
+    const board = JSON.stringify(golden.stockguard.cases[0].response.body);
+    const aapl = '0xb200000000000000000000C2e324d24d7eEcd1fb';
+    const tsla = '0xb2000000000000000000001e800a7f5189430cD0';
+    const o1: any = { chainId: 8453, address: aapl };
+    o1.fetch = async () => { o1.address = tsla; return { status: 200, text: async () => board }; };
+    const nav = await tp.stockGuardNav(o1);
+    eq('tp nav: one address snapshot (validated token = looked-up token)', [nav.status, nav.symbol], ['ok', 'AAPLc']);
+    const listed = JSON.stringify(golden.proofofstock.cases[0].response.body);   // names AAPLc's address
+    const o2: any = { chainId: 8453, address: aapl };
+    o2.fetch = async () => { o2.address = tsla; return { status: 200, text: async () => listed }; };
+    const iss = await tp.proofOfStockIssuer(o2);
+    eq('tp issuer: one address snapshot (asked token = checked token)', [iss.status, iss.symbol], ['listed', 'AAPLc']);
+    const o3: any = { chainId: 8453, address: aapl };
+    o3.fetch = async (url: string) => {
+      o3.chainId = 4663;
+      return { status: 200, text: async () => (url.startsWith(tp.STOCKGUARD_BOARD_URL) ? board : listed) };
+    };
+    const s3 = await tp.thirdPartySignals(o3);
+    eq('tp signals: one options snapshot (children and aggregate agree)',
+      [s3.chainId, s3.stockguard.chainId, s3.proofofstock.chainId, s3.stockguard.status, s3.proofofstock.status],
+      [8453, 8453, 8453, 'ok', 'listed']);
   }
 
   // Independence: one provider failing never changes the other.
@@ -2701,6 +2756,13 @@ console.log('thirdParty');
     eq('tp navGapBps rounds half away from zero (exact -9999.5)', tp.navGapBps(0.000049999999999994466, 1), -10000);
     eq('tp navGapBps +/-', [tp.navGapBps(101, 100), tp.navGapBps(99, 100), tp.navGapBps(100.004, 100), tp.navGapBps(99.996, 100)], [100, -100, 0, 0]);
     check('tp navGapBps never returns -0', Object.is(tp.navGapBps(99.996, 100), 0));
+    // 19999 over 20000 is exactly -0.5 bp: (price - nav) * 1e4 / nav keeps it, (price / nav - 1) * 1e4 gives
+    // -0.49999999999994493 and rounds to 0. Both signs, and a gap just inside the half-bp boundary.
+    eq('tp navGapBps exact half-bp ties', [tp.navGapBps(19999, 20000), tp.navGapBps(20001, 20000)], [-1, 1]);
+    eq('tp navGapBps just inside the half-bp boundary', [tp.navGapBps(19999.0002, 20000), tp.navGapBps(20000.9998, 20000)], [0, 0]);
+    // `eq` compares JSON, where Infinity also prints null: compare each value with === null.
+    const over = [tp.navGapBps(100, 1e-308), tp.navGapBps(1e308, 1e-10)];
+    check('tp navGapBps null when the gap overflows', over.every((v) => v === null), String(over));
     eq('tp navGapBps null on bad numbers', [0, -1, NaN, Infinity].map((n) => [tp.navGapBps(1, n), tp.navGapBps(n, 1)]).flat(), Array(8).fill(null));
     const { fetch } = served(golden.stockguard.cases[0].response);
     const ok = await tp.stockGuardNav({ chainId: 8453, address: '0xb200000000000000000000C2e324d24d7eEcd1fb', fetch });
@@ -2726,7 +2788,10 @@ console.log('thirdParty');
     };
     const o = { chainId: 8453, address: '0xb200000000000000000000C2e324d24d7eEcd1fb' };
     const base = await quoteJson();
-    await tp.thirdPartySignals({ ...o, fetch: served(golden.stockguard.cases[0].response).fetch });
+    const board = served(golden.stockguard.cases[0].response).fetch;
+    const verify = served(golden.proofofstock.cases[0].response).fetch;
+    const okSignals = await tp.thirdPartySignals({ ...o, fetch: (url, init) => (url.startsWith(tp.STOCKGUARD_BOARD_URL) ? board : verify)(url, init) });
+    eq('tp quote check: both providers answered (ok / listed)', [okSignals.stockguard.status, okSignals.proofofstock.status], ['ok', 'listed']);
     const afterOk = await quoteJson();
     await tp.thirdPartySignals({ ...o, fetch: async () => { throw new TypeError('down'); } });
     const afterFail = await quoteJson();
