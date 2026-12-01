@@ -2592,6 +2592,7 @@ console.log('crossChain · crossChainPrice / crossChainAverage (RPC)');
 //   m27 navGapBps without the 2^16 scaling on overflow                -> 'tp navGapBps finite gap with an overflowing product' goes red
 //   m28 the browser init drops referrerPolicy: 'no-referrer'          -> 'tp user-agent browser' goes red
 //   m29 getJson reads a native body with text() (no chunked cap)      -> 'tp a streamed body past the cap is cancelled early' goes red
+//   m30 getJson calls body.getReader() without checking it exists     -> 'tp a Node Readable body falls back to text()' goes red
 // Not tested: a runtime without `process` (a browser without document stub); the `document` stub
 // stands in for the browser.
 console.log('thirdParty');
@@ -2764,6 +2765,11 @@ console.log('thirdParty');
       });
       const atCapStream = await tp.stockGuardNav({ chainId: 8453, address: '0xb200000000000000000000C2e324d24d7eEcd1fb', fetch: async () => new Response(chunked) });
       eq('tp a streamed answer at the cap is read', atCapStream.status, 'ok');
+      // A body that is not a WHATWG stream (node-fetch gives a Node Readable) is read with text().
+      const { Readable } = await import('node:stream');
+      const nodeFetchLike = await tp.stockGuardNav({ chainId: 8453, address: '0xb200000000000000000000C2e324d24d7eEcd1fb',
+        fetch: async () => ({ status: 200, body: Readable.from(['x']), text: async () => validFor(tp.STOCKGUARD_BOARD_URL) }) });
+      eq('tp a Node Readable body falls back to text() (ok)', nodeFetchLike.status, 'ok');
     }
     // Rows with hostile values: a NaN/string NAV is no_nav; a bad generatedAt only drops checkedAt.
     const hostile = { ...board, generatedAt: 1e300, rows: [{ address: '0xb200000000000000000000C2e324d24d7eEcd1fb', symbol: 'AAPLc', navUsd: 'NaN' }, 7, null] };

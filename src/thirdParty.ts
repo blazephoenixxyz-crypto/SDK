@@ -53,8 +53,9 @@ export type ThirdPartyFetch = (
   status: number;
   redirected?: boolean;
   text(): Promise<string>;
-  /** When present (a native fetch), the body is read in chunks and dropped past the cap. */
-  body?: { getReader(): { read(): Promise<{ done: boolean; value?: Uint8Array }>; cancel(): Promise<void> } } | null;
+  /** A WHATWG stream (a native fetch) is read in chunks and dropped past the cap; any other body
+   *  (none, or a Node Readable from node-fetch) leaves the answer to text(). */
+  body?: unknown;
 }>;
 
 export interface ThirdPartyOptions {
@@ -153,7 +154,9 @@ async function getJson(url: string, o: ThirdPartyOptions): Promise<unknown> {
         }
         // A native body is read in chunks and dropped once past the cap, before it is all buffered;
         // a transport with only text() is read whole and checked below.
-        const reader = res.body?.getReader();
+        type Chunks = { read(): Promise<{ done: boolean; value?: Uint8Array }>; cancel(): Promise<void> };
+        const stream = res.body as { getReader?: () => Chunks } | null | undefined;
+        const reader = typeof stream?.getReader === 'function' ? stream.getReader() : undefined;
         if (!reader) return res.text();
         const dec = new TextDecoder();
         let text = '';
