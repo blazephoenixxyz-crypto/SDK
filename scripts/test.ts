@@ -2752,7 +2752,7 @@ console.log('thirdParty');
     {
       let pulls = 0, cancelled = false;
       const endless = new ReadableStream<Uint8Array>({
-        pull(c) { pulls++; c.enqueue(new TextEncoder().encode(' '.repeat(600_000))); },
+        async pull(c) { pulls++; await new Promise((r) => setTimeout(r, 20)); c.enqueue(new TextEncoder().encode(' '.repeat(600_000))); },
         cancel() { cancelled = true; },
       });
       const t0 = Date.now();
