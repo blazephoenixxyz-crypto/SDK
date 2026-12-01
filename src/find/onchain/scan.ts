@@ -86,9 +86,12 @@ export async function getLogs(m: Meter, rpc: ChainRpc, sources: readonly Source[
     if (b === null || b < lo || b > hi) throw new Error(`eth_getLogs: a log at block ${String(l?.blockNumber)} outside [${lo}, ${hi}]`);
     if (!want.has(String(l.address).toLowerCase()) || !t0.has(String(l.topics?.[0]).toLowerCase() as Hex)) throw new Error('eth_getLogs: a log of an address or event not asked for');
     // The log index is part of a log's identity in the store (two Factory_ logs of one block): a missing or invalid one is
-    // an error (split and retried), never index 0. An explicit 0 is valid.
+    // an error (split and retried), never index 0. An explicit 0 is valid. A hex one past 2^53 - 1 would read as another
+    // log's index. A removed log is dropped below and never stored: its index is not asked for.
+    if (l.removed === true) continue;
     const li = l.logIndex;
-    if (!(typeof li === 'number' ? Number.isSafeInteger(li) && li >= 0 : typeof li === 'string' && /^0x[0-9a-f]+$/i.test(li))) throw new Error(`eth_getLogs: a log at block ${b} without a valid logIndex`);
+    const n = typeof li === 'number' ? li : typeof li === 'string' && /^0x[0-9a-f]+$/i.test(li) ? parseInt(li, 16) : NaN;
+    if (!(Number.isSafeInteger(n) && n >= 0)) throw new Error(`eth_getLogs: a log at block ${b} without a valid logIndex`);
   }
   return (r as RawLog[]).filter((l) => l.removed !== true);
 }

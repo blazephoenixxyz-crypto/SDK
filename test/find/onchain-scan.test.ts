@@ -1013,3 +1013,48 @@ test('[vector] callMany under a pin lost mid-batch: the next failed single call 
   // [0,8) [0,4) [0,2) fail, [0,1) ok, [1,2) x3, probe ok; reorg; [2,4) fails, [2,3) x3, probe fails: 13 lots, two of them probes.
   assert.deepEqual(node.lots.map((l) => l.length), [8, 4, 2, 1, 1, 1, 1, 0, 2, 1, 1, 1, 0]);
 });
+
+// ---- Review round 4 (CodeRabbit, PR #32) ----
+
+// Mutant: getLogs logIndex check without `Number.isSafeInteger(parseInt(li, 16))` on the hex form -> 0x20000000000000 and 0x20000000000001
+// both read 2^53: two Factory_ logs of one block share an identity and the first is overwritten.
+test('[range] getLogs: a hex logIndex must be a safe integer (2^53 - 1 is valid, 2^53 is not); 0 and 0x0 stay valid', async () => {
+  const hub = addr(0x11);
+  const l = (f: number, logIndex: unknown) => ({ ...factoryLog(hub, addr(f), 0, 5), blockNumber: '0x5', logIndex });
+  const answer = (logs: unknown[]): ChainRpc => ({ request: async () => logs });
+  const src: Source[] = [{ address: hub, kind: HUB_KIND }];
+  await assert.rejects(getLogs(new Meter(), answer([l(0xf2, '0x20000000000000'), l(0xf3, '0x20000000000001')]), src, 0, 9), /logIndex/);
+  await assert.rejects(getLogs(new Meter(), answer([l(0xf2, `0x${'f'.repeat(300)}`)]), src, 0, 9), /logIndex/);
+  const ok = await getLogs(new Meter(), answer([l(0xf2, 0), l(0xf3, '0x0'), l(0xf4, '0x1fffffffffffff')]), src, 0, 9);
+  assert.deepEqual(opsOf(src, ok).map((x) => (x.o === 'f' ? x.logIndex : x.o)), [0, 0, 2 ** 53 - 1]);
+});
+
+// Mutant: the logIndex check in getLogs ahead of the `removed` filter (or applied to removed logs) -> a reply holding a live log and
+// a removed log without logIndex is refused on every try, and the live log is never committed.
+test('[vector] getLogs: a removed log without a logIndex is dropped, not an error; the live log of the reply is kept', async () => {
+  const hub = addr(0x11);
+  const l = (f: number, logIndex: unknown, removed: boolean) => ({ ...factoryLog(hub, addr(f), 0, 5), blockNumber: '0x5', logIndex, removed });
+  const answer = (logs: unknown[]): ChainRpc => ({ request: async () => logs });
+  const src: Source[] = [{ address: hub, kind: HUB_KIND }];
+  const ok = await getLogs(new Meter(), answer([l(0xf2, '0x1', false), l(0xf3, undefined, true)]), src, 0, 9);
+  assert.deepEqual(opsOf(src, ok).map((x) => (x.o === 'f' ? `${x.factory}:${x.logIndex}` : x.o)), [`${addr(0xf2)}:1`]);
+  // A live log without one is still refused.
+  await assert.rejects(getLogs(new Meter(), answer([l(0xf2, '0x1', true), l(0xf3, undefined, false)]), src, 0, 9), /logIndex/);
+});
+
+// Mutant: drop `!topics.every((x) => WORD.test(x))` in decodeCreation -> a V3 PoolCreated with `0x` (or a short word) in its fee
+// topic decodes as a venue, and a counterless factory can count it toward complete coverage.
+test('[kinds] a creation log whose indexed topics are not 32-byte words is malformed, the topic the decoder does not read included', () => {
+  const T0 = pad(addr(0xa1)), T1 = pad(addr(0xa2)), V = addr(0xbeef);
+  const v3 = CREATION_EVENTS.find((e) => e.kind === 1 && e.signature.startsWith('PoolCreated(address,address,uint24'))!;
+  const v4 = CREATION_EVENTS.find((e) => e.kind === 4)!;
+  const ok3: RawLog = { address: V, topics: [v3.topic0, T0, T1, word(500)], data: `${word(10)}${pad(V).slice(2)}` as Hex, blockNumber: '0x5', logIndex: '0x0' };
+  assert.ok(decodeCreation(1, ok3), 'a whole V3 PoolCreated decodes');
+  for (const fee of ['0x', `0x${'0'.repeat(62)}`, `0x${'0'.repeat(66)}`, `0x${'g'.repeat(64)}`] as Hex[]) {
+    assert.equal(decodeCreation(1, { ...ok3, topics: [v3.topic0, T0, T1, fee] }), null, fee);
+  }
+  const id = word(0x1d);
+  const ok4: RawLog = { address: V, topics: [v4.topic0, id, T0, T1], data: `0x${'00'.repeat(32 * 5)}` as Hex, blockNumber: '0x5', logIndex: '0x0' };
+  assert.equal(decodeCreation(4, ok4)?.venue, id, 'a whole V4 Initialize decodes');
+  assert.equal(decodeCreation(4, { ...ok4, topics: [v4.topic0, '0x' as Hex, T0, T1] }), null, 'a V4 PoolId that is not a word');
+});

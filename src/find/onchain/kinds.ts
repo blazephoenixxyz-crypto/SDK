@@ -104,7 +104,8 @@ export function decodeCreation(kind: number, log: RawLog): DecodedVenue | null {
   if (!row) return null;
   const topics = log.topics.map(lower);
   const data = lower(log.data);
-  if (topics.length !== row.topics) return null;
+  // Every topic a 32-byte word, the ones the decoder does not read (a V3 fee) included: a malformed log is counted, not decoded.
+  if (topics.length !== row.topics || !topics.every((x) => WORD.test(x))) return null;
   if (!/^0x([0-9a-f]{64})*$/.test(data) || (data.length - 2) / 64 < row.dataWords) return null;
   const a = asAddress(topics[row.tokenTopics[0]] ?? '');
   const b = asAddress(topics[row.tokenTopics[1]] ?? '');
