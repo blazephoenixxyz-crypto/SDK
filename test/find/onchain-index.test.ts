@@ -1026,3 +1026,24 @@ test('[vector] the target\'s hash moves while a counterless factory\'s logs are 
   assert.deepEqual((await searchIndex({ chainId: CHAIN, store }, tk(1))).flatMap((m) => m.venues.map((v) => lc(v.venue))), [lc(pair(1))]);
   assert.equal((await indexStatus({ chainId: CHAIN, store })).complete, true);
 });
+
+// ---- Review round 3 (CodeRabbit, 2026-12-01) ----
+
+// Mutant: inParallel without the NaN guard -> Math.max(1, NaN) is NaN, zero workers, a fresh factory never gets its first scan.
+test('[range] concurrency NaN falls back to the default: a fresh factory is still scanned', async () => {
+  const c = chain({ logs: [v2Log(F2, tk(1), tk(2), pair(1), 300)], counters: { [F2]: 1 } });
+  const d = await up(c, new MemoryStore(), { concurrency: NaN });
+  assert.deepEqual([d.run?.errors, d.run?.stopped, cov(d, F2)?.logs, cov(d, F2)?.complete, d.complete], [[], null, inFake(c, F2, 0, 900), true, true]);
+});
+
+// Mutant: recentFloor without the shared promise (each caller samples) -> two sources found large at once ask the sample block twice.
+test('[vector] two sources found large while walking down in parallel share one recent-window sample', async () => {
+  const logs = [...Array.from({ length: 3 }, (_, i) => v2Log(F2, tk(1), tk(2), pair(10 + i), 800 + i)), ...Array.from({ length: 3 }, (_, i) => v3Log(F3, tk(3), tk(4), pair(20 + i), 800 + i))];
+  const c = chain({ logs, counters: {} });
+  const before = c.calls.length;
+  const d = await up(c, new MemoryStore(), { smallMax: 2, concurrency: 2, span: 1000 });
+  const sample = c.calls.slice(before).filter((x) => x.method === 'eth_getBlockByNumber' && x.params[0] === `0x${(900 - Math.min(100_000, 900)).toString(16)}`);
+  assert.equal(d.run?.stopped, null);
+  assert.equal(sample.length, 1, 'one sample block request');
+});
+

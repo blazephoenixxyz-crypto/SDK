@@ -171,6 +171,8 @@ function note(c: Ctx, what: string, r: WalkResult) {
 
 // Every worker settles before the first failure is thrown: a worker still running would append after run released the lock.
 async function inParallel<T>(items: readonly T[], n: number, f: (x: T) => Promise<void>) {
+  // NaN would make zero workers (Math.max(1, NaN) is NaN) and scan nothing: the default is used, as a NaN span is.
+  if (Number.isNaN(n)) n = CONCURRENCY;
   let i = 0;
   const r = await Promise.allSettled(Array.from({ length: Math.max(1, Math.min(n, items.length)) }, async () => { while (i < items.length) await f(items[i++]); }));
   const failed = r.find((x): x is PromiseRejectedResult => x.status === 'rejected');
@@ -323,8 +325,10 @@ async function body(c: Ctx, hub: Address, t: Target, layer2: boolean) {
     return !!cur && (cur.large || cur.logs > smallMax);
   };
   let recent: number | null = null;
-  const recentFloor = async (): Promise<number> => {
-    if (recent !== null) return recent;
+  // One sample for the run: workers that find their source large at the same time share the request in flight.
+  let recentP: Promise<number> | null = null;
+  const recentFloor = (): Promise<number> => (recentP ??= sampleFloor());
+  const sampleFloor = async (): Promise<number> => {
     const n = Math.min(RATE_SAMPLE, t.target);
     const b = n > 0 ? await getBlock(c.m, c.rpc, t.target - n) : null;
     const dt = b ? t.timestamp - b.timestamp : NaN;
