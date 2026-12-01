@@ -2,7 +2,7 @@
 // for symbol()/name() of every indexed token and for the Hub and counter reads at the target block.
 import { decodeAbiParameters, decodeFunctionResult, encodeFunctionData, parseAbi, type Address, type Hex } from 'viem';
 import { skeleton, tokenText } from '../../text.js';
-import { Meter, MeterStop, toHex, why, type ChainRpc } from './rpc.js';
+import { Meter, MeterStop, toHex, why, type ChainRpc, type StopReason } from './rpc.js';
 
 export const MULTICALL3: Address = '0xcA11bde05977b3631167028862bE2a173976CA11';
 /** Subcalls per eth_call: 9 000 drew HTTP 413 on a measured node, 4 000 (2 000 tokens) passed. */
@@ -16,8 +16,16 @@ export const CALL_FAILED = 'call failed: ';
 export interface Call { to: Address; data: Hex }
 export type CallResult = { ok: true; data: Hex } | { ok: false; reason: string };
 
+/** A budget stop that keeps what was read before it: `partial` is the completed prefix, in call order
+ *  (callMany: the results of the calls before the lot that stopped; readTexts: the tokens both of whose
+ *  reads are in it). What is not in it was not read. */
+export class PartialStop<T> extends MeterStop {
+  constructor(reason: StopReason, readonly partial: T) { super(reason); }
+}
+
 /** Run calls at `block`; a lot that errors is split in two until one call is left, which is tried
- *  three times and then answers its error. A budget stop throws MeterStop (the caller keeps what it has). */
+ *  three times and then answers its error. A budget stop throws PartialStop with the results of every
+ *  call before the lot it stopped in (lots run in call order, so they are a prefix). */
 export async function callMany(m: Meter, rpc: ChainRpc, calls: readonly Call[], block: number, maxPerLot = MAX_SUBCALLS): Promise<CallResult[]> {
   // A lot of no call never advances: the loop below would spin without a request the meter could stop.
   if (!Number.isSafeInteger(maxPerLot) || maxPerLot < 1) throw new RangeError(`callMany: maxPerLot ${maxPerLot}: a positive integer`);
@@ -29,7 +37,7 @@ export async function callMany(m: Meter, rpc: ChainRpc, calls: readonly Call[], 
     let res: CallResult[] | null = null;
     let err = '';
     for (let attempt = 0; attempt < (b - a === 1 ? 3 : 1) && res === null; attempt++) {
-      try { res = await aggregate(m, rpc, calls.slice(a, b), block); } catch (e) { if (e instanceof MeterStop) throw e; err = why(e); }
+      try { res = await aggregate(m, rpc, calls.slice(a, b), block); } catch (e) { if (e instanceof MeterStop) throw new PartialStop(e.reason, out.slice(0, a)); err = why(e); }
     }
     if (res) { res.forEach((r, i) => { out[a + i] = r; }); continue; }
     if (b - a === 1) { out[a] = { ok: false, reason: `${CALL_FAILED}${err}` }; continue; }
@@ -102,11 +110,18 @@ export function textOf(token: Address, sym: CallResult, nam: CallResult, block: 
  *  until both are (a READ one keeps the other field's text meanwhile). */
 export const transportFailed = (x: { status: string; reason?: string }): boolean => !!x.reason?.includes(CALL_FAILED);
 
-/** symbol() and name() of each token at `block`, two subcalls per token. */
+/** symbol() and name() of each token at `block`, two subcalls per token. A budget stop throws PartialStop
+ *  with the texts of the tokens read before it. */
 export async function readTexts(m: Meter, rpc: ChainRpc, tokens: readonly Address[], block: number, maxPerLot = MAX_SUBCALLS): Promise<TokenText[]> {
   // Two subcalls per token: a lot below two holds no token (rounded down to an even size, it would be zero).
   if (!(maxPerLot >= 2)) throw new RangeError(`readTexts: maxPerLot ${maxPerLot}: at least 2 (two subcalls per token)`);
   const calls: Call[] = tokens.flatMap((t) => [{ to: t, data: SYMBOL }, { to: t, data: NAME }]);
-  const r = await callMany(m, rpc, calls, block, maxPerLot - (maxPerLot % 2));
+  let r: CallResult[];
+  try { r = await callMany(m, rpc, calls, block, maxPerLot - (maxPerLot % 2)); } catch (e) {
+    if (!(e instanceof PartialStop)) throw e;
+    // A bisected lot can end between a token's symbol() and its name(): only a token with both reads is kept.
+    const done = e.partial as CallResult[];
+    throw new PartialStop(e.reason, tokens.slice(0, Math.floor(done.length / 2)).map((t, i) => textOf(t, done[2 * i], done[2 * i + 1], block)));
+  }
   return tokens.map((t, i) => textOf(t, r[2 * i], r[2 * i + 1], block));
 }

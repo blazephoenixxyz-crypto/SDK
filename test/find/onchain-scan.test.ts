@@ -14,7 +14,7 @@ import { decodeFunctionData, encodeAbiParameters, encodeFunctionResult, keccak25
 import { blockOf, COUNTERS, CREATION_EVENTS, decodeCreation, FACTORY_EVENT, HUB_CALLS, type RawLog } from '../../src/find/onchain/kinds.js';
 import { getBlock, Meter, MeterStop, resolveTarget, why, type ChainRpc } from '../../src/find/onchain/rpc.js';
 import { cursorOp, getLogs, HUB_KIND, ONE_BLOCK_RETRIES, opsOf, walk, type Source } from '../../src/find/onchain/scan.js';
-import { callMany, decodeText, MAX_SUBCALLS, MULTICALL3, readTexts, textOf, wordAddress, wordNumber, type Call } from '../../src/find/onchain/symbols.js';
+import { callMany, decodeText, MAX_SUBCALLS, MULTICALL3, PartialStop, readTexts, textOf, wordAddress, wordNumber, type Call, type TokenText } from '../../src/find/onchain/symbols.js';
 import { FileStore, materialize, MemoryStore, type IndexOp } from '../../src/find/onchain/store.js';
 import { addr, FakeChain, factoryLog, hex, pad, v2Log, v3Log, word, type FakeLog } from './fake-rpc.js';
 
@@ -944,4 +944,33 @@ test('[symbols] lot sizes that hold no call are refused before any request; an o
   const chain = new FakeChain({ head: 10, tokens: { [addr(0xa1)]: { symbol: { string: 'AAA' }, name: { string: 'A' } }, [addr(0xa2)]: { symbol: { string: 'BBB' }, name: { string: 'B' } }, [addr(0xa3)]: { symbol: { string: 'CCC' }, name: { string: 'C' } } } });
   const r = await readTexts(new Meter(), chain, [addr(0xa1), addr(0xa2), addr(0xa3)], 10, 5);
   assert.deepEqual(r.map((x) => x.symbol), ['AAA', 'BBB', 'CCC']);
+});
+
+// ---- Review round 4 (CodeRabbit, 2026-12-01) ----
+
+// Mutant: callMany `throw new PartialStop(e.reason, out.slice(0, a))` -> `throw e` -> the two lots read before the stop are lost.
+// Mutant: `out.slice(0, a)` -> `out.slice(0, b)` -> the stopped lot's slots (holes) are handed over as read.
+test('[unit] callMany stopped by the meter hands over the results of every lot completed before the stop, in call order', async () => {
+  const chain = counterChain(12);
+  const e = await callMany(new Meter(2), chain, counterCalls(12), 50, 4).then(() => null, (x: unknown) => x);
+  assert.ok(e instanceof PartialStop && e instanceof MeterStop, 'still a meter stop');
+  assert.equal((e as PartialStop<unknown>).reason, 'requests');
+  const got = (e as PartialStop<ReturnType<typeof counterCalls>>).partial as unknown as Parameters<typeof wordNumber>[0][];
+  assert.equal(got.length, 8);
+  assert.deepEqual(got.map(wordNumber), [0, 1, 2, 3, 4, 5, 6, 7]);
+  assert.equal(chain.count('eth_call'), 2);
+});
+
+// Mutant: readTexts `Math.floor(done.length / 2)` -> `Math.ceil(done.length / 2)` -> the token whose symbol() was read and name() was not is
+// handed over with a missing read (textOf throws on it).
+test('[range] readTexts stopped between a token\'s two reads (an odd bisected lot) keeps only the tokens read whole', async () => {
+  const T = (n: number) => addr(0x3000 + n);
+  const chain = new FakeChain({ head: 100, tokens: { [T(1)]: { symbol: { string: 'ONE' }, name: { string: 'One' } }, [T(2)]: { symbol: { string: 'TWO' }, name: { string: 'Two' } }, [T(3)]: { symbol: { string: 'THR' }, name: { string: 'Three' } } } });
+  // Six subcalls draw an error; three pass: [0,6) fails, [0,3) is read (token 1, and token 2's symbol), the meter stops [3,6).
+  const node = recordingNode(chain, (t) => t.length === 6);
+  const e = await readTexts(new Meter(2), node.rpc, [T(1), T(2), T(3)], 77, 6).then(() => null, (x: unknown) => x);
+  assert.deepEqual(node.lots.map((l) => l.length), [6, 3]);
+  assert.ok(e instanceof PartialStop, `a partial stop, got ${String(e)}`);
+  const texts = (e as PartialStop<TokenText[]>).partial;
+  assert.deepEqual(texts.map((x) => [x.token, x.symbol, x.name, x.readAtBlock]), [[T(1), 'ONE', 'One', 77]]);
 });

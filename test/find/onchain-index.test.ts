@@ -1068,3 +1068,32 @@ test('[vector] a stored run record without its confirmation count reports it unk
   const t = (await indexStatus({ chainId: CHAIN, store })).target;
   assert.deepEqual([t?.target, t?.by, t?.confirmations, t?.confirmationsKnown, t?.unindexedTail], [936, 'head-confirmations', 0, false, 64]);
 });
+
+// Mutant: index.ts step 7 without `if (e instanceof PartialStop) await storeTexts(...)` -> the first half of the lot, read before the stop, is
+// not stored: the run keeps no text and the next run asks all four tokens again.
+test('[vector] a run stopped in the second half of a bisected text lot keeps the tokens of the first half; the next run reads only the rest', async () => {
+  const c = chain({ logs: [v2Log(F2, tk(1), tk(2), pair(1), 300), v2Log(F2, tk(3), tk(4), pair(2), 301)], counters: { [F2]: 2 },
+    tokens: Object.fromEntries([1, 2, 3, 4].map((i) => [tk(i), { symbol: { string: `T${i}` }, name: { string: `Token ${i}` } }])) });
+  const subcalls = (params: unknown[]) => (decodeFunctionData({ abi: MC_ABI, data: (params[0] as { data: Hex }).data }).args[0] as readonly unknown[]).length;
+  // A node that refuses more than four subcalls per eth_call: the text lot of 8 is split in two halves of 4 (two tokens each).
+  const textLots: number[] = [];
+  const rpc = via(c, (method, params) => {
+    if (method !== 'eth_call') return;
+    const n = subcalls(params);
+    if (n > 4) throw new Error('HTTP 413');
+    const first = (decodeFunctionData({ abi: MC_ABI, data: (params[0] as { data: Hex }).data }).args[0] as readonly { callData: Hex }[])[0];
+    if (first.callData === '0x95d89b41') textLots.push(n);
+  });
+  const full = await updateIndex({ chainId: CHAIN, rpc, store: new MemoryStore(), hub: HUB });
+  assert.deepEqual([full.tokens.symbolRead, full.complete], [4, true]);
+  const store = new MemoryStore();
+  textLots.length = 0;
+  const cut = await updateIndex({ chainId: CHAIN, rpc, store, hub: HUB, maxRequests: full.run!.requests - 1 });
+  assert.equal(cut.run?.stopped, 'requests');
+  assert.deepEqual(cut.tokens, { known: 4, symbolRead: 2, symbolFailed: 0, unread: 2 });
+  assert.deepEqual((await searchIndex({ chainId: CHAIN, store }, 'T1')).map((m) => m.status), ['READ']);
+  textLots.length = 0;
+  const rest = await updateIndex({ chainId: CHAIN, rpc, store, hub: HUB });
+  assert.deepEqual(textLots, [4], 'only the two tokens left are read');
+  assert.deepEqual([rest.tokens.symbolRead, rest.tokens.unread, rest.complete], [4, 0, true]);
+});
