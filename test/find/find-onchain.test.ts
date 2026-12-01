@@ -177,7 +177,7 @@ test('[range] pre-filter floor at +-1 base unit: exactly 0.1% of the deepest sta
   assert.ok(!got.includes(tk(3)), 'one base unit below: left out');
   assert.equal(r.discovery!.belowFloor, 1);
   assert.equal(r.omitted, 0);
-  assert.ok(r.warnings.includes('1 more below 0.1% of the deepest (includeDust: true lists them)'));
+  assert.ok(r.warnings.includes('1 more below 0.1% of the deepest (includeDust: true lists them, still within maxCandidates)'));
 });
 
 // Mutant: ignore includeDust in floorAndQueue -> the dust token is still left out.
@@ -235,7 +235,7 @@ test('[vector] homonym flood: 20 dust impostors left out, a big-balance shallow 
   assert.deepEqual(r.candidates.map((c) => c.address), [tk(1), tk(2)]);
   assert.ok(r.candidates[1].prefilterUsd! > r.candidates[0].prefilterUsd!, 'the shallow one holds more');
   assert.equal(r.candidates[0].label, 'most liquid');
-  assert.ok(r.warnings.includes('20 more below 0.1% of the deepest (includeDust: true lists them)'));
+  assert.ok(r.warnings.includes('20 more below 0.1% of the deepest (includeDust: true lists them, still within maxCandidates)'));
 });
 
 // Mutant: label complete always true -> 'most liquid' on a partial index.
