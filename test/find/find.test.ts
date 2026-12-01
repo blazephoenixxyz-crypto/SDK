@@ -397,3 +397,33 @@ test('[vector] symbol not read on any candidate: the ticker count is NOT_MEASURE
   });
   assert.ok(mixed.warnings.includes('At least 1 tokens use this ticker (the symbol of 1 more candidates was not read); impostors copy tickers; do your own research.'), mixed.warnings[1]);
 });
+
+// ---- Review round 3 (CodeRabbit, 2026-12-01) ----
+
+// Mutant: validSizes with `sizes.every(...)` (skips holes) -> a sparse ladder passes and each candidate fails at BigInt(undefined).
+test('[range] a sparse size ladder is refused as bad_request before any candidate is read', async () => {
+  const a = addr(0xe0a1);
+  const fr = fakeReader({ [lower(a)]: tok('PEPE', linear1(0xe1a1)) });
+  let reads = 0;
+  const reader = new Proxy(fr.reader, { get: (t, k, r) => { const v = Reflect.get(t, k, r); return typeof v === 'function' ? (...args: unknown[]) => { reads++; return v.apply(t, args); } : v; } });
+  const fetch = fakeFetch({ cg: { coins: [], details: {} }, dex: { pairs: [dexPair(a, 'PEPE')] } });
+  // eslint-disable-next-line no-sparse-arrays
+  for (const sizes of [new Array<number>(1), [10, , 1000] as number[]]) {
+    await assert.rejects(findToken({ sources: 'centralized', query: 'PEPE', chainId: 8453, sizes, reader, fetch }), (e: any) => e?.code === 'bad_request' && /sizes/.test(e.message));
+  }
+  assert.equal(reads, 0, 'no read started');
+});
+
+// Mutant: dyor(sameTicker, unread) without the uninspected count -> "1 tokens use this ticker" while a second PEPE address was never read.
+test('[vector] the ticker count speaks of the candidates inspected: an address left out by maxCandidates is not counted as checked', async () => {
+  const a = addr(0xe0b1), b = addr(0xe0b2);
+  const r = await findToken({
+    sources: 'centralized', query: 'PEPE', chainId: 8453, maxCandidates: 1,
+    reader: fakeReader({ [lower(a)]: tok('PEPE', linear1(0xe1b1)), [lower(b)]: tok('PEPE', linear1(0xe1b2)) }).reader,
+    fetch: fakeFetch({ cg: { coins: [], details: {} }, dex: { pairs: [dexPair(a, 'PEPE'), dexPair(b, 'PEPE')] } }),
+  });
+  assert.equal(r.candidates.length, 1);
+  assert.equal(r.omitted, 1);
+  assert.ok(!r.warnings.includes(WARNINGS.dyor(1)), 'no bare "1 tokens use this ticker"');
+  assert.ok(r.warnings.includes('At least 1 tokens use this ticker among the candidates inspected (1 proposed addresses were not inspected); impostors copy tickers; do your own research.'), r.warnings[1]);
+});

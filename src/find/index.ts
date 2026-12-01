@@ -39,11 +39,16 @@ export const V4_KINDS: readonly number[] = [4, 8];
 export const WARNINGS = {
   mostLiquid: 'The first candidate is the most liquid by measured depth. It is not "official": no list here is.',
   /** n candidates read this ticker; `unread` candidates with code (or not known to have none) had no symbol read. */
-  dyor: (n: number, unread = 0) => unread === 0
-    ? `${n} tokens use this ticker; impostors copy tickers; do your own research.`
-    : n === 0
-      ? `How many tokens use this ticker is NOT_MEASURED: no candidate's symbol was read (${unread} not read); impostors copy tickers; do your own research.`
-      : `At least ${n} tokens use this ticker (the symbol of ${unread} more candidates was not read); impostors copy tickers; do your own research.`,
+  /** n among the candidates read; `uninspected`: proposed addresses left out (maxCandidates, the 0.1% floor), never read. */
+  dyor: (n: number, unread = 0, uninspected = 0) => {
+    const left = uninspected > 0 ? `${uninspected} proposed addresses were not inspected` : '';
+    if (unread === 0) return uninspected === 0
+      ? `${n} tokens use this ticker; impostors copy tickers; do your own research.`
+      : `At least ${n} tokens use this ticker among the candidates inspected (${left}); impostors copy tickers; do your own research.`;
+    return n === 0
+      ? `How many tokens use this ticker is NOT_MEASURED: no candidate's symbol was read (${unread} not read${left ? `; ${left}` : ''}); impostors copy tickers; do your own research.`
+      : `At least ${n} tokens use this ticker (the symbol of ${unread} more candidates was not read${left ? `; ${left}` : ''}); impostors copy tickers; do your own research.`;
+  },
   notSafety: 'Liquidity is not safety: it can be withdrawn at any time.',
   liquidityVsDepth: 'Liquidity is the token balances the venues hold, valued at the measured marginal price; depth is what the Quoter measures can be sold before 1% / 5% price impact. In concentrated-liquidity venues (V3, V4) much of the balance can sit outside the current price range: high liquidity can come with low depth. Candidates are ranked by depth.',
   v4: 'Liquidity of a Uniswap V4 venue is NOT_MEASURED: its balances sit in the shared PoolManager, not at the venue, and no per-venue balance is read or estimated.',
@@ -53,7 +58,7 @@ export const WARNINGS = {
   /** The index did not cover every source to its target block: a deeper token may sit outside it. */
   coverage: (range: string) => `On-chain coverage is incomplete (blocks ${range}; see discovery.coverage): the first candidate is the most liquid of those found, a deeper one may exist outside what was scanned.`,
   noneFound: (range: string) => `none found in the covered range (blocks ${range}); not found is not "does not exist"`,
-  belowFloor: (n: number) => `${n} more below 0.1% of the deepest (includeDust: true lists them)`,
+  belowFloor: (n: number) => `${n} more below 0.1% of the deepest (includeDust: true lists them, still within maxCandidates)`,
 } as const;
 
 const BASIS = "Depth: usdValue (the BlazePhoenix Quoter's netOut in the dollar token, the minimum over its vias) at each order size, "
@@ -95,7 +100,8 @@ export interface FindTokenRequest {
   /** Caps on the index run (time and requests); a stopped run leaves discovery.complete false. */
   budgetMs?: number;
   maxRequests?: number;
-  /** Keep the tokens below 0.1% of the deepest pre-filter measure (counted and left out by default). */
+  /** Keep the tokens below 0.1% of the deepest pre-filter measure (counted and left out by default). It lifts the floor
+   *  only: maxCandidates still applies, so a dust token ranked below the cap is still left out. */
   includeDust?: boolean;
   /** The Hub whose factories are indexed (default: the live one in EMBEDDED_DEPLOYMENTS). */
   hub?: Address;
@@ -193,7 +199,8 @@ const lc = (a: string) => a.toLowerCase();
 
 function validSizes(sizes: readonly number[]): readonly number[] {
   const ok = Array.isArray(sizes) && sizes.length > 0 && sizes.length <= 20
-    && sizes.every((s, i) => Number.isSafeInteger(s) && s > 0 && (i === 0 || s > sizes[i - 1]));
+    // Every index, not every() (which skips the holes of a sparse array): a hole is a missing size.
+    && Array.from({ length: sizes.length }, (_, i) => sizes[i]).every((s, i) => Number.isSafeInteger(s) && s > 0 && (i === 0 || s > sizes[i - 1]));
   if (!ok) throw new BlazeError('bad_request', 'sizes: 1 to 20 whole-dollar sizes, positive integers, strictly ascending');
   return sizes;
 }
@@ -465,7 +472,7 @@ export async function findToken(req: FindTokenRequest): Promise<FindTokenResult>
   const sameTicker = candidates.filter((c) => c.symbol !== null && skeleton(c.symbol) === q).length;
   // Absent is not zero: a symbol not read is counted apart, never as another ticker.
   const unread = candidates.filter((c) => c.symbol === null && c.hasCode !== false).length;
-  const warnings: string[] = [WARNINGS.mostLiquid, WARNINGS.dyor(sameTicker, unread), WARNINGS.notSafety, WARNINGS.liquidityVsDepth];
+  const warnings: string[] = [WARNINGS.mostLiquid, WARNINGS.dyor(sameTicker, unread, byAddr.size - picked.length), WARNINGS.notSafety, WARNINGS.liquidityVsDepth];
   if (mode !== 'centralized') warnings.push(WARNINGS.notEndorsed);
   if (mode !== 'onchain') warnings.push(WARNINGS.trust, WARNINGS.thirdParties);
   if (d && !d.complete) warnings.push(WARNINGS.coverage(covered(d)));
