@@ -337,7 +337,7 @@ test('[unit] smallMax: layer 1 leaves a large source pending at the recent floor
   const d2 = await build(c, store, { smallMax: 2 });
   assert.deepEqual([cov(d2, F2)?.fromBlock, cov(d2, F2)?.logs, cov(d2, F2)?.complete], [0, 3, true]);
   assert.deepEqual([d2.layer2, d2.complete], [{ pending: 0, done: 1 }, true]);
-  assert.deepEqual(await indexStatus({ chainId: CHAIN, store }), (({ run: _r, ...x }) => ({ ...x, target: { ...x.target!, confirmations: 0, unindexedTail: 1000 } }))(d2));
+  assert.deepEqual(await indexStatus({ chainId: CHAIN, store }), (({ run: _r, ...x }) => x)(d2));
 });
 
 // Mutant: index.ts `if (!isL && logs > smallMax) { isL = true; grew = true; }` -> `if (false) { isL = true; grew = true; }`
@@ -1047,3 +1047,24 @@ test('[vector] two sources found large while walking down in parallel share one 
   assert.equal(sample.length, 1, 'one sample block request');
 });
 
+
+// ---- Review round 4 (CodeRabbit, 2026-12-01) ----
+
+// Mutant: index.ts discovery `confirmations: r.confirmations ?? 0` -> `confirmations: 0` -> indexStatus says 0 for a run configured with 64.
+// Mutant: index.ts runOp without `confirmations: t.confirmations,` -> the stored record has no count: indexStatus says unknown.
+test('[vector] indexStatus reports the target a fallback run stored as that run reported it: the configured confirmations, known', async () => {
+  const c = chain({ finalized: null, logs: [v2Log(F2, tk(1), tk(2), pair(1), 300)], counters: { [F2]: 1 } });
+  const store = new MemoryStore();
+  const d = await up(c, store, { confirmations: 64 });
+  assert.deepEqual([d.target?.by, d.target?.target, d.target?.confirmations, d.target?.confirmationsKnown, d.complete], ['head-confirmations', 936, 64, true, true]);
+  assert.deepEqual((await indexStatus({ chainId: CHAIN, store })).target, d.target);
+});
+
+// Mutant: index.ts discovery `confirmationsKnown: r.confirmations !== undefined` -> `confirmationsKnown: true` -> a record without the count reads as 0 confirmations, known.
+test('[vector] a stored run record without its confirmation count reports it unknown, not as zero confirmations', async () => {
+  const store = new MemoryStore();
+  const old = { o: 'r', hub: HUB, head: 1000, target: 936, hash: `0x${'ab'.repeat(32)}`, by: 'head-confirmations', factoryCount: 0, v4PoolManager: ZERO, bridges: [], counters: {}, failed: [] } as const;
+  await store.append(CHAIN, [old as unknown as IndexOp]);
+  const t = (await indexStatus({ chainId: CHAIN, store })).target;
+  assert.deepEqual([t?.target, t?.by, t?.confirmations, t?.confirmationsKnown, t?.unindexedTail], [936, 'head-confirmations', 0, false, 64]);
+});

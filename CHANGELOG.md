@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- `Discovery.target.confirmationsKnown` (new, optional): `indexStatus` now reports the confirmation
+  count the stored run was configured with, as that run reported it, instead of 0. A snapshot
+  stored by an earlier version has no count: `confirmationsKnown` is `false` and `confirmations`
+  reads 0, meaning unknown. The type of `confirmations` is unchanged.
+
 ## 1.8.0 — findToken (on-chain discovery)
 
 - `findToken({ query, chainId, rpc })` (`@blazephoenix/sdk/find`): candidates for a name or

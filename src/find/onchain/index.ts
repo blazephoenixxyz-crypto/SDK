@@ -60,7 +60,9 @@ export interface Discovery {
   mode: 'onchain';
   asOfBlock: number | null;
   complete: boolean;
-  target: Omit<Target, 'timestamp'> | null;
+  /** `confirmationsKnown` is false where the stored snapshot predates the record of the configured count:
+   *  `confirmations` then reads 0 and means unknown, not zero. */
+  target: (Omit<Target, 'timestamp'> & { confirmationsKnown?: boolean }) | null;
   coverage: Coverage[];
   /** admitted: factoryCount() at the target; seen: distinct factories in Factory_ logs. */
   factories: { admitted: number | null; seen: number; match: boolean };
@@ -254,7 +256,7 @@ async function body(c: Ctx, hub: Address, t: Target, layer2: boolean) {
   // 4. What the Hub and each factory say at the target.
   let st = materialize(c.all);
   const factories = [...st.factories.values()];
-  const runOp: RunOp = { o: 'r', hub, head: t.head, target: t.target, hash: t.hash, by: t.by, factoryCount: null, v4PoolManager: null, bridges: null, counters: {}, failed: [] };
+  const runOp: RunOp = { o: 'r', hub, head: t.head, target: t.target, hash: t.hash, by: t.by, confirmations: t.confirmations, factoryCount: null, v4PoolManager: null, bridges: null, counters: {}, failed: [] };
   if (multicall) {
     const counted = factories.filter((f) => COUNTERS[f.kind]?.length);
     const calls: Call[] = [
@@ -489,7 +491,8 @@ function discovery(st: IndexState, t: Target | null, run: Discovery['run'] | nul
     mode: 'onchain',
     asOfBlock: target,
     complete: !!r && match && coverage.length > 0 && coverage.every((x) => x.complete) && notCovered.length === 0 && unread === 0 && r.failed.length === 0,
-    target: sameRun ? { head: t.head, target: t.target, hash: t.hash, by: t.by, confirmations: t.confirmations, unindexedTail: t.unindexedTail } : r ? { head: r.head, target: r.target, hash: r.hash, by: r.by, confirmations: 0, unindexedTail: r.head - r.target } : null,
+    target: sameRun ? { head: t.head, target: t.target, hash: t.hash, by: t.by, confirmations: t.confirmations, confirmationsKnown: true, unindexedTail: t.unindexedTail }
+      : r ? { head: r.head, target: r.target, hash: r.hash, by: r.by, confirmations: r.confirmations ?? 0, confirmationsKnown: r.confirmations !== undefined, unindexedTail: r.head - r.target } : null,
     coverage,
     factories: { admitted, seen: seenF, match },
     tokens: { known: symbolRead + symbolFailed + unread, symbolRead, symbolFailed, unread },
