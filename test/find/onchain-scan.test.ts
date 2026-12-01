@@ -14,7 +14,7 @@ import { decodeFunctionData, encodeAbiParameters, encodeFunctionResult, keccak25
 import { blockOf, COUNTERS, CREATION_EVENTS, decodeCreation, FACTORY_EVENT, HUB_CALLS, type RawLog } from '../../src/find/onchain/kinds.js';
 import { getBlock, Meter, MeterStop, resolveTarget, why, type ChainRpc } from '../../src/find/onchain/rpc.js';
 import { cursorOp, getLogs, HUB_KIND, ONE_BLOCK_RETRIES, opsOf, walk, type Source } from '../../src/find/onchain/scan.js';
-import { callMany, decodeText, MAX_SUBCALLS, MULTICALL3, PartialStop, readTexts, textOf, wordAddress, wordNumber, type Call, type TokenText } from '../../src/find/onchain/symbols.js';
+import { callMany, decodeText, MAX_SUBCALLS, MULTICALL3, PartialStop, PinLost, readTexts, textOf, wordAddress, wordNumber, type Call, type TokenText } from '../../src/find/onchain/symbols.js';
 import { FileStore, materialize, MemoryStore, type IndexOp } from '../../src/find/onchain/store.js';
 import { addr, FakeChain, factoryLog, hex, pad, v2Log, v3Log, word, type FakeLog } from './fake-rpc.js';
 
@@ -973,4 +973,43 @@ test('[range] readTexts stopped between a token\'s two reads (an odd bisected lo
   assert.ok(e instanceof PartialStop, `a partial stop, got ${String(e)}`);
   const texts = (e as PartialStop<TokenText[]>).partial;
   assert.deepEqual(texts.map((x) => [x.token, x.symbol, x.name, x.readAtBlock]), [[T(1), 'ONE', 'One', 77]]);
+});
+
+// Mutant: symbols.ts aggregate `{ blockHash: block.hash, requireCanonical: true }` -> `{ blockHash: block.hash }` -> the pin is sent
+// without requireCanonical (a node may then answer from a block it no longer holds canonical).
+// Mutant: symbols.ts callMany without the pinned probe -> no empty lot after the poisoned call's three tries.
+// Mutant: symbols.ts callMany `throw new PinLost(` placed before the probe (abort on any failed single call) -> the call
+// that only failed itself stops the batch, and calls 0, 1 and 3 are lost.
+test('[unit] callMany under a pin sends { blockHash, requireCanonical: true }; a failed single call is followed by one empty probe that passes', async () => {
+  const POISON = addr(0x1002).toLowerCase();
+  const chain = counterChain(4);
+  const b = (await getBlock(new Meter(), chain, 50))!;
+  const node = recordingNode(chain, (t) => t.includes(POISON));
+  const res = await callMany(new Meter(), node.rpc, counterCalls(4), { number: 50, hash: b.hash }, 4);
+  // [0,4) fails, [0,2) ok, [2,4) fails, [2,3) x3 fails, the probe (no call) passes, [3,4) ok.
+  assert.deepEqual(node.lots.map((l) => l.length), [4, 2, 2, 1, 1, 1, 0, 1]);
+  assert.deepEqual(res.map(wordNumber), [0, 1, null, 3]);
+  // The lots the wrapper failed never reach the node: the three that did ([0,2), the probe, [3,4)) carry the pin.
+  const pins = chain.calls.filter((x) => x.method === 'eth_call').map((x) => x.params[1]);
+  assert.equal(pins.length, 3);
+  for (const p of pins) assert.deepEqual(p, { blockHash: b.hash, requireCanonical: true });
+});
+
+// Mutant: symbols.ts the probe run once per callMany (a `probed` flag) instead of after every failed single call -> after the
+// pin is lost, every remaining call is split down to single calls with three tries each, and no PinLost is thrown.
+// Mutant: symbols.ts the probe's `throw new PinLost(...)` -> `throw new PartialStop('requests', out.slice(0, a))` -> the calls read
+// before it are handed over as if a budget had stopped the batch.
+test('[vector] callMany under a pin lost mid-batch: the next failed single call is probed, PinLost is thrown, nothing is handed over', async () => {
+  const POISON = addr(0x1001).toLowerCase();
+  const chain = counterChain(8);
+  const b = (await getBlock(new Meter(), chain, 50))!;
+  let probes = 0;
+  const node = recordingNode(chain, (t) => t.includes(POISON));
+  // The first probe passes, then block 50 is replaced: from there on the node no longer serves the pinned hash.
+  const rpc: ChainRpc = { request: async (a) => { const r = await node.rpc.request(a); if (node.lots.at(-1)?.length === 0 && ++probes === 1) chain.reorg(0, 'b', []); return r; } };
+  const e = await callMany(new Meter(), rpc, counterCalls(8), { number: 50, hash: b.hash }, 8).then(() => null, (x: unknown) => x);
+  assert.ok(e instanceof PinLost && !(e instanceof MeterStop), `PinLost, got ${String(e)}`);
+  assert.match((e as Error).message, /block 50 0x[0-9a-f]{64} not served by hash/);
+  // [0,8) [0,4) [0,2) fail, [0,1) ok, [1,2) x3, probe ok; reorg; [2,4) fails, [2,3) x3, probe fails: 13 lots, two of them probes.
+  assert.deepEqual(node.lots.map((l) => l.length), [8, 4, 2, 1, 1, 1, 1, 0, 2, 1, 1, 1, 0]);
 });

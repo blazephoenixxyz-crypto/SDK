@@ -23,10 +23,19 @@ export class PartialStop<T> extends MeterStop {
   constructor(reason: StopReason, readonly partial: T) { super(reason); }
 }
 
+/** A block named by its hash too: the calls are sent with `{ blockHash, requireCanonical: true }` (EIP-1898). */
+export interface BlockPin { number: number; hash: Hex }
+
+/** The node did not serve a pinned block by its hash: a reorg replaced it, or the node takes no blockHash
+ *  (EIP-1898). Nothing read under the pin in that call is handed over. */
+export class PinLost extends Error {}
+
 /** Run calls at `block`; a lot that errors is split in two until one call is left, which is tried
- *  three times and then answers its error. A budget stop throws PartialStop with the results of every
- *  call before the lot it stopped in (lots run in call order, so they are a prefix). */
-export async function callMany(m: Meter, rpc: ChainRpc, calls: readonly Call[], block: number, maxPerLot = MAX_SUBCALLS): Promise<CallResult[]> {
+ *  three times and then answers its error. Under a pin, a call that failed its three tries is followed by
+ *  one empty call at the same pin: if that fails too, the pin is gone and PinLost is thrown (every lot
+ *  would otherwise split down to single calls, three tries each). A budget stop throws PartialStop with
+ *  the results of every call before the lot it stopped in (lots run in call order, so they are a prefix). */
+export async function callMany(m: Meter, rpc: ChainRpc, calls: readonly Call[], block: number | BlockPin, maxPerLot = MAX_SUBCALLS): Promise<CallResult[]> {
   // A lot of no call never advances: the loop below would spin without a request the meter could stop.
   if (!Number.isSafeInteger(maxPerLot) || maxPerLot < 1) throw new RangeError(`callMany: maxPerLot ${maxPerLot}: a positive integer`);
   const out: CallResult[] = new Array(calls.length);
@@ -40,16 +49,27 @@ export async function callMany(m: Meter, rpc: ChainRpc, calls: readonly Call[], 
       try { res = await aggregate(m, rpc, calls.slice(a, b), block); } catch (e) { if (e instanceof MeterStop) throw new PartialStop(e.reason, out.slice(0, a)); err = why(e); }
     }
     if (res) { res.forEach((r, i) => { out[a + i] = r; }); continue; }
-    if (b - a === 1) { out[a] = { ok: false, reason: `${CALL_FAILED}${err}` }; continue; }
+    if (b - a === 1) {
+      // Probed on every failed single call, never once per batch: a pin lost later in the run must still stop it.
+      if (typeof block !== 'number') {
+        try { await aggregate(m, rpc, [], block); } catch (e) {
+          if (e instanceof MeterStop) throw new PartialStop(e.reason, out.slice(0, a));
+          throw new PinLost(`block ${block.number} ${block.hash} not served by hash (a reorg, or no EIP-1898 blockHash): ${why(e)}`);
+        }
+      }
+      out[a] = { ok: false, reason: `${CALL_FAILED}${err}` };
+      continue;
+    }
     const mid = a + Math.ceil((b - a) / 2);
     lots.unshift([a, mid], [mid, b]);
   }
   return out;
 }
 
-async function aggregate(m: Meter, rpc: ChainRpc, calls: readonly Call[], block: number): Promise<CallResult[]> {
+async function aggregate(m: Meter, rpc: ChainRpc, calls: readonly Call[], block: number | BlockPin): Promise<CallResult[]> {
   const data = encodeFunctionData({ abi: MC_ABI, functionName: 'aggregate3', args: [calls.map((c) => ({ target: c.to, allowFailure: true, callData: c.data }))] });
-  const raw = await m.call<string>(rpc, 'eth_call', [{ to: MULTICALL3, data }, toHex(block)]);
+  const at = typeof block === 'number' ? toHex(block) : { blockHash: block.hash, requireCanonical: true };
+  const raw = await m.call<string>(rpc, 'eth_call', [{ to: MULTICALL3, data }, at]);
   if (typeof raw !== 'string' || raw === '0x') throw new Error('Multicall3 answered nothing (no code at this block?)');
   const res = decodeFunctionResult({ abi: MC_ABI, functionName: 'aggregate3', data: raw as Hex }) as readonly { success: boolean; returnData: Hex }[];
   if (res.length !== calls.length) throw new Error(`Multicall3 answered ${res.length} results for ${calls.length} calls`);
@@ -111,17 +131,18 @@ export function textOf(token: Address, sym: CallResult, nam: CallResult, block: 
 export const transportFailed = (x: { status: string; reason?: string }): boolean => !!x.reason?.includes(CALL_FAILED);
 
 /** symbol() and name() of each token at `block`, two subcalls per token. A budget stop throws PartialStop
- *  with the texts of the tokens read before it. */
-export async function readTexts(m: Meter, rpc: ChainRpc, tokens: readonly Address[], block: number, maxPerLot = MAX_SUBCALLS): Promise<TokenText[]> {
+ *  with the texts of the tokens read before it; a lost pin throws PinLost and hands over none. */
+export async function readTexts(m: Meter, rpc: ChainRpc, tokens: readonly Address[], block: number | BlockPin, maxPerLot = MAX_SUBCALLS): Promise<TokenText[]> {
   // Two subcalls per token: a lot below two holds no token (rounded down to an even size, it would be zero).
   if (!(maxPerLot >= 2)) throw new RangeError(`readTexts: maxPerLot ${maxPerLot}: at least 2 (two subcalls per token)`);
   const calls: Call[] = tokens.flatMap((t) => [{ to: t, data: SYMBOL }, { to: t, data: NAME }]);
+  const n = typeof block === 'number' ? block : block.number;
   let r: CallResult[];
   try { r = await callMany(m, rpc, calls, block, maxPerLot - (maxPerLot % 2)); } catch (e) {
     if (!(e instanceof PartialStop)) throw e;
     // A bisected lot can end between a token's symbol() and its name(): only a token with both reads is kept.
     const done = e.partial as CallResult[];
-    throw new PartialStop(e.reason, tokens.slice(0, Math.floor(done.length / 2)).map((t, i) => textOf(t, done[2 * i], done[2 * i + 1], block)));
+    throw new PartialStop(e.reason, tokens.slice(0, Math.floor(done.length / 2)).map((t, i) => textOf(t, done[2 * i], done[2 * i + 1], n)));
   }
-  return tokens.map((t, i) => textOf(t, r[2 * i], r[2 * i + 1], block));
+  return tokens.map((t, i) => textOf(t, r[2 * i], r[2 * i + 1], n));
 }

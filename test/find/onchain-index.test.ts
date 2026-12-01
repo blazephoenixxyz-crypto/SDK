@@ -502,6 +502,8 @@ test('[vector] a store that holds another Hub\'s index is refused, not mixed; th
 // failed at the transport stays FAILED for ever and its symbol is never found.
 // Mutant: symbols.ts transportFailed `!!x.reason?.includes(CALL_FAILED)` -> `x.status === 'FAILED'` -> the
 // reverting token is read again on every run (one more eth_call).
+// Mutant: symbols.ts callMany the pinned probe skipped and PinLost thrown on any failed single call -> the token whose
+// own call failed (the pin still served) stops the text step: tk(2)'s revert is never stored.
 // Mutant: index.ts discovery `if (!x || transportFailed(x)) unread++;` -> `if (!x) unread++;` -> tk(1)'s unmeasured text
 // counts as failed (symbolFailed 2, unread 0) and the first run reports complete: true.
 test('[vector] a token whose reads failed at the transport is read again next run; one that reverts is not', async () => {
@@ -1096,4 +1098,49 @@ test('[vector] a run stopped in the second half of a bisected text lot keeps the
   const rest = await updateIndex({ chainId: CHAIN, rpc, store, hub: HUB });
   assert.deepEqual(textLots, [4], 'only the two tokens left are read');
   assert.deepEqual([rest.tokens.symbolRead, rest.tokens.unread, rest.complete], [4, 0, true]);
+});
+
+// Mutant: symbols.ts aggregate `typeof block === 'number' ? toHex(block) : { blockHash: ... }` -> `toHex(typeof block === 'number' ? block : block.number)`
+// -> the texts are read by number on the new branch: NEW0..NEW9 are stored READ under the snapshot of the replaced block.
+// Mutant: symbols.ts callMany without the pinned probe -> every subcall is split down to three tries (79 eth_calls) and each token is
+// stored as a transport failure.
+test('[vector] confirmations 0, the target reorged between the hash check and the text reads: nothing of the new branch is stored, the step stops within a bounded number of calls, the next run reads the new branch', async () => {
+  const N = 10;
+  const logs = Array.from({ length: N / 2 }, (_, i) => v2Log(F2, tk(2 * i), tk(2 * i + 1), pair(i), 300 + i));
+  const texts = (s: string) => Object.fromEntries(Array.from({ length: N }, (_, i) => [tk(i), { symbol: { string: `${s}${i}` } }]));
+  const c = chain({ finalized: null, logs, counters: { [F2]: N / 2 }, tokens: texts('OLD') });
+  const store = new MemoryStore();
+  let at = -1;
+  // At the first symbol() read (after the post-scan hash check), blocks from 990 up are replaced and every token's symbol changes.
+  const rpc = via(c, (method, params) => {
+    if (at < 0 && method === 'eth_call' && JSON.stringify(params).includes('95d89b41')) { at = c.count('eth_call'); c.reorg(990, 'b', []); c.o.tokens = texts('NEW'); }
+  });
+  const d = await updateIndex({ chainId: CHAIN, rpc, store, hub: HUB, confirmations: 0 });
+  assert.ok(at >= 0, 'the text step ran');
+  assert.ok(d.run?.errors.some((e) => /block 1000 0x[0-9a-f]{64} not served by hash/.test(e)), String(d.run?.errors));
+  assert.deepEqual([d.tokens, d.complete], [{ known: N, symbolRead: 0, symbolFailed: 0, unread: N }, false]);
+  assert.equal((await store.load(CHAIN)).filter((o) => o.o === 'k').length, 0);
+  // 20 subcalls: lots of 20, 10, 5, 3 and 2 fail, the first single call is tried three times, then one probe: 9 eth_calls.
+  assert.equal(c.count('eth_call') - at, 9);
+  assert.deepEqual(await searchIndex({ chainId: CHAIN, store }, 'new0'), []);
+  const d2 = await updateIndex({ chainId: CHAIN, rpc, store, hub: HUB, confirmations: 0 });
+  assert.deepEqual([d2.tokens.symbolRead, d2.complete, d2.target?.hash], [N, true, c.hashOf(1000)]);
+  assert.deepEqual((await searchIndex({ chainId: CHAIN, store }, 'new0')).map((m) => [m.symbol, m.readAtBlock]), [['NEW0', 1000]]);
+});
+
+// Mutant: symbols.ts callMany without the pinned probe -> on a node that takes no blockHash every subcall is split down to three tries
+// and each token is stored as a transport failure (the run reports no reason of its own).
+test('[vector] a node that takes no EIP-1898 blockHash: the text step stops within a bounded number of calls, stores nothing and says why; never complete', async () => {
+  const logs = [v2Log(F2, tk(1), tk(2), pair(1), 300), v2Log(F2, tk(3), tk(4), pair(2), 400)];
+  const c = chain({ logs, counters: { [F2]: 2 }, noBlockHash: true, tokens: { [tk(1)]: { symbol: { string: 'ONE' } } } });
+  const store = new MemoryStore();
+  for (let run = 1; run <= 2; run++) {
+    const calls = c.count('eth_call');
+    const d = await up(c, store);
+    assert.ok(d.run?.errors.some((e) => /not served by hash \(a reorg, or no EIP-1898 blockHash\)/.test(e)), String(d.run?.errors));
+    assert.deepEqual([d.tokens, d.complete], [{ known: 4, symbolRead: 0, symbolFailed: 0, unread: 4 }, false]);
+    // The Hub's reads by number, then 8 subcalls: lots of 8, 4 and 2 fail, one call three times, one probe.
+    assert.equal(c.count('eth_call') - calls, 1 + 7, `run ${run}`);
+  }
+  assert.equal((await store.load(CHAIN)).filter((o) => o.o === 'k').length, 0);
 });

@@ -365,7 +365,9 @@ async function body(c: Ctx, hub: Address, t: Target, layer2: boolean) {
     }
   }
 
-  // 7. symbol() and name() of every token with no reading yet, in lots stored one by one.
+  // 7. symbol() and name() of every token with no reading yet, in lots stored one by one. The reads are pinned to
+  // the target's hash (EIP-1898): the hash check above ran before them, and by number a reorg after it would store
+  // another branch's text under this snapshot. A pin the node does not serve stops the step with nothing stored.
   if (!multicall) return;
   st = materialize(c.all);
   // A reading the transport failed is absent, not a value: it is read again; a revert or a non-string stays.
@@ -374,7 +376,7 @@ async function body(c: Ctx, hub: Address, t: Target, layer2: boolean) {
   for (let i = 0; i < unread.length; i += SYMBOL_LOT) {
     let texts: TokenText[];
     // A stop inside a lot keeps the tokens read before it (the rest stay unread, and the run says it stopped).
-    try { texts = await readTexts(c.m, c.rpc, unread.slice(i, i + SYMBOL_LOT), t.target); } catch (e) {
+    try { texts = await readTexts(c.m, c.rpc, unread.slice(i, i + SYMBOL_LOT), { number: t.target, hash: t.hash }); } catch (e) {
       if (e instanceof PartialStop) await storeTexts(e.partial as TokenText[]);
       throw e;
     }
