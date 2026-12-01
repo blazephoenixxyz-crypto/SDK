@@ -210,9 +210,12 @@ The USD value of an amount, read on the Quoter only: no oracle, no price API. Th
   `usdValue / amountIn`: a ladder of 1/10,000 of one token times 1,000^r (r = 0..3, capped at the
   amount), read on the direct and the via-WETH legs in the same block; the first rung worth at least
   1,000 dollar base units is used, else the highest that measured. `marginalUsdValue` is the amount
-  at that price, and `impactBps` = 1 − usdValue / marginalUsdValue (signed, truncated; both sides
-  are after the same fee, so the fee is not subtracted). The ladder needs the token's decimals, so
-  every token other than the dollar token takes two eth_calls. Without a reference reading these
+  at that price (rounded down), and `impactBps` = 1 − usdValue / (amountIn × referenceUsd /
+  referenceSize), computed exactly without rounding that denominator first, so it can differ from
+  1 − usdValue / marginalUsdValue on tiny amounts (signed, truncated; both sides are after the same
+  fee, so the fee is not subtracted). The ladder needs the token's decimals, so a token other than
+  the dollar token whose `decimals()` reads takes two eth_calls; when `decimals()` fails and the
+  direct route touches no other token, one. Without a reference reading these
   fields are `'not measured'` / `null`, never 0.
 - **"not measured", never 0.** A via whose call reverts, whose route has 0 hops or whose `netOut` is 0
   measured nothing. If no via measured, `usdValue` is `null` and `usd` is `'not measured'`.
@@ -228,8 +231,8 @@ The USD value of an amount, read on the Quoter only: no oracle, no price API. Th
   `'not measured'` (`usdValue`, `blockNumber`, `dollarDecimals` and `tokenDecimals` `null`, no vias)
   instead of throwing, and never falls back to a read by number. `usdNotMeasured` builds it.
 - **1 to 4 eth_calls.** One `Multicall3.aggregate3` eth_call reads the block number, the
-  decimals and every quote; a second one, at the same block hash, runs only when the direct
-  route touches more tokens; a restart repeats both. `rpc.requests` counts these eth_calls (a
+  decimals and every quote; a second one, at the same block hash, runs when the token's decimals
+  read (the reference ladder) or the direct route touches more tokens; a restart repeats both. `rpc.requests` counts these eth_calls (a
   failed one included), not the header reads: the client's own setup
   can add requests the first time a chain is used (`eth_chainId` once per node, and the on-chain
   check of a deployment taken from the remote registry). On Arbitrum and Robinhood Chain the block

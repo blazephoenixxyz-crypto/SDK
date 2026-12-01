@@ -497,7 +497,8 @@ export class BlazePhoenix {
    *  token the direct route touches. The dollar token (USDC, USDG on Robinhood Chain) is taken
    *  as 1 USD. The marginal price (unitPrice, marginalUsd, impactBps) is read on a reference ladder
    *  of small sizes (usdReferenceSizes) that needs the token's decimals, so it rides in a second
-   *  eth_call. One eth_call (Multicall3) for the dollar token itself, else two; both
+   *  eth_call. One eth_call (Multicall3) for the dollar token itself, else two (one when decimals()
+   *  fails and the direct route touches no other token); both
    *  pinned to the same block HASH (EIP-1898). A reorg that drops that block restarts discovery
    *  on a new block, at most USD_SNAPSHOT_TRIES snapshots; a node that loses the block every time,
    *  or takes no blockHash, gives 'not measured' (no value, no block), never a read by number.
