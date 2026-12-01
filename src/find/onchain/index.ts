@@ -511,16 +511,14 @@ function discovery(st: IndexState, t: Target | null, run: Discovery['run'] | nul
   const admitted = r?.factoryCount ?? null;
   const match = admitted !== null && seenF === admitted;
   const large = coverage.filter((x) => x.large);
-  // The target is the stored snapshot's (the one asOfBlock and complete speak of): a target this run
-  // resolved but never stored a RunOp for is not reported, nor is its confirmation count: a run that resolves the same block with
-  // another count and stops before its RunOp leaves the stored count standing.
-  const sameRun = !!t && !!r && t.target === r.target && lc(t.hash) === lc(r.hash);
+  // The target is the stored snapshot's (the one asOfBlock and complete speak of), all of it: a target this run resolved but
+  // never stored a RunOp for is not reported, nor its head or confirmation count: a run that resolves the same finalized block
+  // under a newer head or with another count and stops before its RunOp leaves the stored values standing.
   const out: Discovery = {
     mode: 'onchain',
     asOfBlock: target,
     complete: !!r && match && coverage.length > 0 && coverage.every((x) => x.complete) && notCovered.length === 0 && unread === 0 && r.failed.length === 0,
-    target: sameRun ? { head: t.head, target: t.target, hash: t.hash, by: t.by, confirmations: r.confirmations ?? 0, confirmationsKnown: r.confirmations !== undefined, unindexedTail: t.unindexedTail }
-      : r ? { head: r.head, target: r.target, hash: r.hash, by: r.by, confirmations: r.confirmations ?? 0, confirmationsKnown: r.confirmations !== undefined, unindexedTail: r.head - r.target } : null,
+    target: r ? { head: r.head, target: r.target, hash: r.hash, by: r.by, confirmations: r.confirmations ?? 0, confirmationsKnown: r.confirmations !== undefined, unindexedTail: r.head - r.target } : null,
     coverage,
     factories: { admitted, seen: seenF, match },
     tokens: { known: symbolRead + symbolFailed + unread, symbolRead, symbolFailed, unread },

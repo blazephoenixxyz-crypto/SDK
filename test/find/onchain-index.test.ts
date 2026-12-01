@@ -1072,18 +1072,19 @@ test('[vector] a stored run record without its confirmation count reports it unk
   assert.deepEqual([t?.target, t?.by, t?.confirmations, t?.confirmationsKnown, t?.unindexedTail], [936, 'head-confirmations', 0, false, 64]);
 });
 
-// Mutant: index.ts discovery sameRun branch `confirmations: r.confirmations ?? 0` -> `confirmations: t.confirmations` -> a run that resolves
-// the stored finalized block with another count and stops before its RunOp reports its own count, not the stored one.
-test('[vector] a run stopped before its RunOp reports the stored confirmation count, as indexStatus does', async () => {
+// Mutant: index.ts discovery target `confirmations: r.confirmations ?? 0` -> `confirmations: t.confirmations`, or `head: r.head` -> `head: t.head`
+// -> a run that resolves the stored finalized block under a newer head and with another count, and stops before its RunOp, reports its own
+// head, tail or count, not the stored ones.
+test('[vector] a run stopped before its RunOp reports the stored head and confirmation count, as indexStatus does', async () => {
   const store = new MemoryStore();
   const first = await up(chain({ logs: [v2Log(F2, tk(1), tk(2), pair(1), 300)], counters: { [F2]: 1 } }), store, { confirmations: 32 });
   assert.deepEqual([first.target?.by, first.target?.confirmations, first.complete], ['finalized', 32, true]);
   let stoppedBefore = 0;
   for (let k = 1; k <= 6; k++) {
-    const d = await up(chain({ logs: [v2Log(F2, tk(1), tk(2), pair(1), 300)], counters: { [F2]: 1 } }), store, { confirmations: 64, maxRequests: k });
+    const d = await up(chain({ head: 1100, logs: [v2Log(F2, tk(1), tk(2), pair(1), 300)], counters: { [F2]: 1 } }), store, { confirmations: 64, maxRequests: k });
     const s = (await indexStatus({ chainId: CHAIN, store })).target;
     if (s?.confirmations !== 32) break;
-    assert.deepEqual([d.target?.confirmations, d.target?.confirmationsKnown], [32, true], `cap ${k}`);
+    assert.deepEqual([d.target?.head, d.target?.unindexedTail, d.target?.confirmations, d.target?.confirmationsKnown], [1000, 100, 32, true], `cap ${k}`);
     assert.deepEqual(d.target, s, `cap ${k}`);
     if (d.target?.target === 900) stoppedBefore++;
   }
