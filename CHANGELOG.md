@@ -11,6 +11,36 @@
   ladder needs it from the first); one when `decimals()` fails and the direct route touches no other
   token. The bound stays at most 4.
 
+### findToken: review fixes of the on-chain index and the third-party sources
+
+- `Discovery.target.confirmationsKnown` (new, optional): `indexStatus` now reports the confirmation
+  count the stored run was configured with, as that run reported it, instead of 0. A snapshot
+  stored by an earlier version has no count: `confirmationsKnown` is `false` and `confirmations`
+  reads 0, meaning unknown. The type of `confirmations` is unchanged. Until a new run record
+  commits, the whole stored target (block, hash, confirmations) is the one reported.
+- On-chain index: `symbol()` and `name()` are read at the target block's hash (EIP-1898,
+  `requireCanonical`), not its number, so a reorg after the target's hash check cannot store another
+  branch's text under the snapshot. The node must accept a block hash in `eth_call`. When it does
+  not serve the hash (a reorg, or no EIP-1898 support), the text step stops with nothing stored,
+  the reason is in `run.errors`, and the tokens stay unread. The Hub and counter reads stay by number.
+  A budget stop inside a text lot keeps the tokens read before it.
+- On-chain index: every log range a walk stores carries an anchor (`CursorOp.anchor`, new, optional:
+  the run's target block and hash) until that hash is checked again, after the scan or by the next run.
+  A run stopped before its post-scan hash check is no longer reported complete, and neither is
+  `indexStatus` after it; a range written by a run stopped before its `RunOp` stands while its anchor's
+  block keeps its hash, so capped runs go on from it instead of reading it again. Records written by an
+  earlier version have no anchor and follow the earlier rules.
+- On-chain index: chunks of any size are appended without spreading them into `push`; a damaged
+  stored line that is not the last is refused (a torn tail is cut by the next append); a source
+  re-listed under a kind without a creation event drops its old venues; a range whose logs differ
+  from the last run's counter is scanned again once, then reported as inconsistent; malformed
+  creation logs, log indexes and lot sizes are rejected; a NaN `concurrency` uses the default.
+- `findToken`: a sparse `sizes` array is a `bad_request`; the ticker warning counts tickers among the
+  candidates inspected and says how many proposed addresses were not inspected; `includeDust` lifts
+  the 0.1% floor only (`maxCandidates` still applies).
+- Third-party sources: a 429/5xx answer that is retried has its body cancelled (`resilientFetch`, so
+  registry reads get it too), as a final non-OK answer and a body past its deadline already were.
+
 ## 1.9.0 — Phoenix Check: execution cross-check
 
 - Every quote and swap also reads the Quoter's dry-run of the same request (`previewPlanExact`)
