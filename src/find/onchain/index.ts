@@ -211,6 +211,8 @@ async function body(c: Ctx, hub: Address, t: Target, layer2: boolean) {
   const st0 = materialize(c.all);
   const tips = new Map<number, Hex | null>();
   for (const cur of st0.cursors.values()) if (cur.hash !== null && cur.from <= cur.to && !tips.has(cur.to)) tips.set(cur.to, null);
+  // An anchor's block is asked with the tips: a tip at its own anchor costs no request of its own.
+  for (const cur of st0.cursors.values()) if (cur.anchor && cur.from <= cur.to && !tips.has(cur.anchor.block)) tips.set(cur.anchor.block, null);
   for (const n of tips.keys()) tips.set(n, (await getBlock(c.m, c.rpc, n))?.hash ?? null);
   // Below the rolled-back tip the chain is taken as final, so its hash is stored and checked next
   // time (without it, a run stopped right after a rollback would roll back again on every retry).
@@ -220,6 +222,8 @@ async function body(c: Ctx, hub: Address, t: Target, layer2: boolean) {
   // check its target: if that target's block still has the hash the run stored, the logs below it were read on
   // a chain that is still there, and the walk goes on from the tip (a rollback of REORG_DEPTH that a stopped run
   // of 64 blocks or fewer could never get past). A tip AT the target without a hash is an invalidated one.
+  // That rule is for cursors stored without an anchor: an anchored cursor stands while its anchor's block keeps its
+  // hash, wherever the run that wrote it stopped (before its RunOp, or before its post-scan check).
   const prev = st0.run;
   let prevHolds: boolean | undefined;
   const anchoredByRun = async (cur: Cursor): Promise<boolean> => {
@@ -230,8 +234,16 @@ async function body(c: Ctx, hub: Address, t: Target, layer2: boolean) {
   let textsAfter = Infinity;
   for (const cur of st0.cursors.values()) {
     if (cur.from > cur.to) continue;
-    if (cur.hash !== null && tips.get(cur.to) === lc(cur.hash)) continue;
-    if (await anchoredByRun(cur)) continue;
+    if (cur.anchor) {
+      if (tips.get(cur.anchor.block) === lc(cur.anchor.hash)) {
+        // Checked: at its anchor's block the tip carries the hash and the anchor goes; below it, the walk goes on from the tip.
+        if (cur.to === cur.anchor.block) fix.push(cursorOp({ address: cur.source, kind: cur.kind }, cur.from, cur.to, cur.anchor.hash, cur.large));
+        continue;
+      }
+    } else {
+      if (cur.hash !== null && tips.get(cur.to) === lc(cur.hash)) continue;
+      if (await anchoredByRun(cur)) continue;
+    }
     const keep = cur.to - REORG_DEPTH;
     textsAfter = Math.min(textsAfter, keep);
     fix.push({ o: 'd', source: cur.source, after: keep });
@@ -354,6 +366,10 @@ async function body(c: Ctx, hub: Address, t: Target, layer2: boolean) {
     await append(c, [...materialize(c.all).cursors.values()].filter((k) => k.from <= k.to && k.to === t.target && k.hash !== null && lc(k.hash) === lc(t.hash)).map((k) => cursorOp({ address: k.source, kind: k.kind }, k.from, k.to, null, k.large)));
     return;
   }
+  // The target kept its hash through the scan: the ranges this run's walks took to it are checked, and their anchors go.
+  // A range that stopped below the target keeps its anchor: the next run checks it (its tip has no hash of its own).
+  await append(c, [...materialize(c.all).cursors.values()].filter((k) => k.anchor && k.to === t.target && k.anchor.block === t.target && lc(k.anchor.hash) === lc(t.hash))
+    .map((k) => cursorOp({ address: k.source, kind: k.kind }, k.from, k.to, t.hash, k.large)));
 
   // A source scanned anew once and still short of (or over) its counter is inconsistent: said in the result, on
   // every run, and not scanned a second time (a store that never matches needs a node that answers whole, then a new store).
@@ -404,6 +420,8 @@ async function scanSources(
   await append(c, cut);
   const st = materialize(c.all);
   const cur = (s: Source): Cursor | undefined => st.cursors.get(lc(s.address));
+  // Every range a walk writes is anchored to this run's target until the target's hash is checked again.
+  const anchor = { block: t.target, hash: t.hash };
   // Up: sources sharing a tip below the target share every getLogs.
   const groups = new Map<number, Source[]>();
   for (const s of sources) { const k = cur(s); if (k && k.from <= k.to && k.to < t.target) groups.set(k.to, [...(groups.get(k.to) ?? []), s]); }
@@ -413,7 +431,7 @@ async function scanSources(
       dir: 'up', from: to + 1, to: t.target, span, meter: c.m,
       fetch: (lo, hi) => { c.logsRead = true; return getLogs(c.m, c.rpc, group, lo, hi); },
       commit: async (_lo, hi, logs) => {
-        await append(c, [...opsOf(group, logs), ...group.map((s) => cursorOp(s, from.get(lc(s.address))!, hi, hi === t.target ? t.hash : null, large.has(lc(s.address)) || !!cur(s)?.large))]);
+        await append(c, [...opsOf(group, logs), ...group.map((s) => cursorOp(s, from.get(lc(s.address))!, hi, hi === t.target ? t.hash : null, large.has(lc(s.address)) || !!cur(s)?.large, anchor))]);
         return true;
       },
     });
@@ -442,7 +460,7 @@ async function scanSources(
           logs += ops.length;
           if (hiEdge === null) hiEdge = hi;
           if (!isL && logs > smallMax) { isL = true; grew = true; }
-          await append(c, [...ops, cursorOp(s, lo, hiEdge, hash, isL)]);
+          await append(c, [...ops, cursorOp(s, lo, hiEdge, hash, isL, anchor)]);
           top = lo - 1;
           return !grew;
         },
@@ -465,10 +483,11 @@ function discovery(st: IndexState, t: Target | null, run: Discovery['run'] | nul
     // factory answered that it has none: a counter that was not measured is not "none".
     const noCounter = !COUNTER_REQUIRED.has(kind) && (!COUNTERS[kind]?.length || (!!r && Object.hasOwn(r.counters, lc(source))));
     const valid = !!k && k.from <= k.to;
-    // The cursor's tip must be anchored (a tip that lost its hash was rejected by the post-scan check), the cursor
+    // The cursor's tip must be anchored (a tip that lost its hash was rejected by the post-scan check) and checked (no
+    // anchor left: a run stopped before its post-scan check leaves logs read by number that no hash has confirmed), the cursor
     // must be of the kind the Hub lists the source under, and the Hub's cursor must end at the RunOp's target:
     // Factory_ logs newer than the RunOp are a membership its counters and cursors do not speak of.
-    const anchored = valid && k!.hash !== null && k!.kind === kind && (role !== 'hub' || k!.to === target);
+    const anchored = valid && k!.hash !== null && !k!.anchor && k!.kind === kind && (role !== 'hub' || k!.to === target);
     const complete = anchored && target !== null && k!.from === 0 && k!.to >= target && k!.malformed === 0 && (counter === null ? noCounter : k!.logs === counter);
     coverage.push({ source, kind, role, fromBlock: valid ? k!.from : null, toBlock: valid ? k!.to : null, complete, logs: k?.logs ?? 0, malformed: k?.malformed ?? 0, counter, large: !!k?.large || (counter !== null && counter > smallMax) });
   };

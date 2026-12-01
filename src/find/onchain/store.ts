@@ -16,6 +16,10 @@ export interface CursorOp {
   hash: Hex | null;
   /** More events than the small-source limit: only the recent window belongs to layer 1. */
   large: boolean;
+  /** The target (block and hash) of the run whose walk wrote this range: its logs were read by number and stand only
+   *  while that block keeps that hash. Present until checked (after the scan, or by the next run); absent in a record
+   *  written before it was stored, which follows the older rules. Never `undefined` when absent: the key is left out. */
+  anchor?: { block: number; hash: Hex };
 }
 export interface VenueOp { o: 'v'; source: Address; kind: number; venue: Hex; t0: Address; t1: Address; block: number }
 /** A log the source emitted that could not be decoded: counted, never guessed. */

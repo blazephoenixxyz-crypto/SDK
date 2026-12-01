@@ -11,6 +11,12 @@
   branch's text under the snapshot. The node must accept a block hash in `eth_call`. When it does
   not serve the hash (a reorg, or no EIP-1898 support), the text step stops with nothing stored,
   the reason is in `run.errors`, and the tokens stay unread. The Hub and counter reads stay by number.
+- On-chain index: every log range a walk stores carries an anchor (`CursorOp.anchor`, new, optional:
+  the run's target block and hash) until that hash is checked again, after the scan or by the next run.
+  A run stopped before its post-scan hash check is no longer reported complete, and neither is
+  `indexStatus` after it; a range written by a run stopped before its `RunOp` stands while its anchor's
+  block keeps its hash, so capped runs go on from it instead of reading it again. Records written by an
+  earlier version have no anchor and follow the earlier rules.
 
 ## 1.8.0 — findToken (on-chain discovery)
 
