@@ -54,6 +54,8 @@ export interface FakeChainOptions {
   noMulticall?: boolean;
   /** Blocks per second (timestamp = 2 s per block by default). */
   blockTime?: number;
+  /** The node takes no EIP-1898 block object in eth_call (a block number or tag only). */
+  noBlockHash?: boolean;
 }
 
 export class FakeChain {
@@ -62,6 +64,8 @@ export class FakeChain {
   logs: FakeLog[];
   readonly calls: { method: string; params: unknown[] }[] = [];
   private readonly salt = new Map<number, string>();
+  /** Every hash a block request answered, with its number: an eth_call pinned to one is served only while it is canonical. */
+  private readonly served = new Map<string, number>();
   constructor(public o: FakeChainOptions) {
     this.head = o.head;
     this.finalized = o.finalized === undefined ? null : o.finalized;
@@ -90,6 +94,7 @@ export class FakeChain {
         const n = tag === 'finalized' ? this.finalized : tag === 'latest' ? this.head : parseInt(tag, 16);
         if (n === null) throw new Error("invalid block tag 'finalized'");
         if (n > this.head) return null;
+        this.served.set(this.hashOf(n), n);
         return { number: hex(n), hash: this.hashOf(n), timestamp: hex(1_700_000_000 + n * (o.blockTime ?? 2)) };
       }
       case 'eth_getCode': return lc(params[0] as string) === lc(MULTICALL3) && !o.noMulticall ? '0x6080604052' : '0x';
@@ -107,6 +112,14 @@ export class FakeChain {
       }
       case 'eth_call': {
         const c = params[0] as { to: string; data: Hex };
+        const at = params[1];
+        if (typeof at === 'object' && at !== null) {
+          if (o.noBlockHash) throw new Error('invalid argument 1: hex string without 0x prefix');
+          const pin = at as { blockHash: Hex; requireCanonical?: boolean };
+          const n = this.served.get(lc(pin.blockHash));
+          if (n === undefined || n > this.head) throw new Error(`header for hash ${pin.blockHash} not found`);
+          if (pin.requireCanonical && this.hashOf(n) !== lc(pin.blockHash)) throw new Error(`hash ${pin.blockHash} is not currently canonical`);
+        }
         if (lc(c.to) !== lc(MULTICALL3) || o.noMulticall) return '0x';
         const { args } = decodeFunctionData({ abi: MC_ABI, data: c.data });
         const res = (args[0] as readonly { target: Address; callData: Hex }[]).map((x) => this.sub(x.target, x.callData));

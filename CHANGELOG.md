@@ -6,6 +6,11 @@
   count the stored run was configured with, as that run reported it, instead of 0. A snapshot
   stored by an earlier version has no count: `confirmationsKnown` is `false` and `confirmations`
   reads 0, meaning unknown. The type of `confirmations` is unchanged.
+- On-chain index: `symbol()` and `name()` are read at the target block's hash (EIP-1898,
+  `requireCanonical`), not its number, so a reorg after the target's hash check cannot store another
+  branch's text under the snapshot. The node must accept a block hash in `eth_call`. When it does
+  not serve the hash (a reorg, or no EIP-1898 support), the text step stops with nothing stored,
+  the reason is in `run.errors`, and the tokens stay unread. The Hub and counter reads stay by number.
 
 ## 1.8.0 — findToken (on-chain discovery)
 
