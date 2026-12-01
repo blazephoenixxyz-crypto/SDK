@@ -1299,7 +1299,7 @@ console.log('usd · marginal price (parity vector shared with the API and the He
   // Mutant that must die (on the 1M WETH case): marginal := usdValue / amountIn (the amount's own quote).
   type J = { name: string; readings: Record<string, unknown> & { vias: unknown[]; reference: { amountIn: string; vias: unknown[] }[] };
     expect: { usdValue: string | null; chosen: number | null; final: boolean; marginalPriceE18: string | null; marginalUsdValue: string | null; impactBps: number | null } };
-  const vec = JSON.parse(readFileSync(join(import.meta.dirname, '../test/fixtures/usd-marginal-parity.json'), 'utf8')) as { constants: Record<string, unknown>; cases: J[] };
+  const vec = JSON.parse(readFileSync(new URL('../test/fixtures/usd-marginal-parity.json', import.meta.url), 'utf8')) as { constants: Record<string, unknown>; cases: J[] };
   eq('parity vector: constants are the SDK ladder', vec.constants, { probeDivisor: '10000', ladderStep: '1000', ladderRungs: 4 });
   const big = (x: unknown) => (typeof x === 'string' && /^\d+$/.test(x) ? BigInt(x) : x);
   const legs = (ls: Record<string, unknown>[]) => ls.map((l) => ({ ...l, amountIn: BigInt(l.amountIn as string), ...(l.netOut !== undefined ? { netOut: BigInt(l.netOut as string) } : {}) }));
