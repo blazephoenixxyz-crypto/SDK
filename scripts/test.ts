@@ -11,10 +11,11 @@ import {
 import { formatAbiItem } from 'viem/utils';
 import { BLAZE_ERRORS_ABI, ERC20_ABI, QUOTER_ABI, ROUTER_ABI, SOLVER_ABI } from '../src/abis.js';
 import {
-  BASE_BUILDER_SUFFIX, CHAINS, EXECUTION_PROOF_TOPIC0, FEE_BPS, FEE_TOPIC0, SURPLUS_TOPIC0, SWAP_TOPIC0, resolveChain,
+  BASE_BUILDER_SUFFIX, CHAINS, EXECUTION_PROOF_TOPIC0, FEE_BPS, FEE_TOPIC0, SURPLUS_TOPIC0, SWAP_TOPIC0, resolveChain, tryResolveChain,
 } from '../src/constants.js';
 import { EMBEDDED_DEPLOYMENTS, featuresOf, matchesSelector } from '../src/deployments.js';
 import { Registry } from '../src/registry.js';
+import { fromCoinGecko } from '../src/find/sources.js';
 import { RpcRouter, isAllowedRpcUrl, redact, rpcFromEnv, scrubUrls } from '../src/rpc.js';
 import {
   decodeSwapExactIn, encodeSwapExactIn, minOutFor, tightenMinOut, verifySwapExactIn,
@@ -130,6 +131,70 @@ eq('redact hides the key path', redact('https://base-mainnet.example.com/v2/SECR
 eq('scrubUrls hides every URL inside a sentence',
   scrubUrls('HTTP request failed.\n\nStatus: 401\nURL: http://127.0.0.1:46071/v2/sk-SECRET\nRequest body: {"method":"eth_chainId"}'),
   'HTTP request failed.\n\nStatus: 401\nURL: http://127.0.0.1:46071/…\nRequest body: {"method":"eth_chainId"}');
+// A URL that reaches the message JSON-escaped (`https:\/\/`) or percent-encoded (`https%3A%2F%2F`) still carries the key.
+// Red on 5950aa3: the scheme pattern only knew a literal `://`, so both forms went out whole.
+// Mutant: scrubUrls back to /\b(?:https?|wss?):\/\/[^\s"'<>]+/gi (red: both checks below and the two encoded LEAKS rows).
+for (const u of ['https:\\/\\/base-mainnet.example.com\\/v2\\/SECRETKEY', 'wss:\\/\\/node.example.com\\/ws\\/SECRETKEY', 'https%3A%2F%2Fbase-mainnet.example.com%2Fv2%2FSECRETKEY', 'HTTP%3a%2f%2fnode.example.com%2fv2%2fSECRETKEY']) {
+  const out = scrubUrls(`{"error":"bad gateway","url":"${u}"}`);
+  check(`scrubUrls hides an escaped or encoded URL (${u.slice(0, 12)})`, !out.includes('SECRETKEY') && out.startsWith('{"error":"bad gateway","url":"'), out);
+}
+// A literal URL keeps its own percent escapes: an encoded URL in its query must not decode the userinfo into a host.
+// Mutant: decode whenever the match contains %3A%2F%2F (red: the literal row below prints https://secret/…).
+eq('scrubUrls keeps the host of a literal URL whose query holds an encoded URL',
+  scrubUrls('url: https://SECRET%2Fpart@rpc.example/path?next=https%3A%2F%2Fother.example'), 'url: https://rpc.example/…');
+// Mutant: never decode (red: the encoded URL's userinfo and path stay inside one opaque string).
+eq('scrubUrls decodes a URL whose own separator is encoded',
+  scrubUrls('url: https%3A%2F%2FSECRET%3Apart%40rpc.example%2Fv2%2FKEY'), 'url: https://rpc.example/…');
+// An encoded URL whose decoded `@` the parser does not take as the end of userinfo (mixed encoding, or a
+// `%2F` inside the credential) cannot say which part was the credential, so the match fails closed.
+// Red on 152cf3a (both rows print https://secret/…). Mutant: drop the `@` in pathname/search/hash test (red: both rows).
+// Mutant: fail closed on every encoded match (red: the "decodes a URL whose own separator" row above).
+for (const s of ['url: https%3A%2F%2FSECRET%2Fpart@rpc.example/path', 'url: https%3A%2F%2FSECRET%2Fpart%40rpc.example']) {
+  const out = scrubUrls(s);
+  check(`scrubUrls fails closed on an ambiguous encoded URL (${s.slice(25)})`, out === 'url: <invalid url>' && !/secret/i.test(out), out);
+}
+// A URL after a percent-encoded delimiter (`url%3Dhttps…`): `\b` fails after the `D` of `%3D`.
+// Red on 152cf3a (the text went out whole). Mutant: restore the leading \b (red).
+{
+  const out = scrubUrls('next: url%3Dhttps%3A%2F%2Frpc.example%2Fsk-SECRET&x=1');
+  check('scrubUrls hides a URL that follows a percent-encoded delimiter', !/secret/i.test(out) && out.includes('https://rpc.example/…'), out);
+}
+// The encoded-URL family: any mix of literal, single, double and deeper encoding in the separator and the body.
+// Each row is the exact output (host kept, or fail closed); none may carry the credential, in any case.
+// Red on 7860b16: rows 4, 5, 7-9, 12-21 (credential as host, `https://secret/…`, or the text went out whole).
+// Mutants (each red): drop the `@` in pathname/search/hash guard (rows 2-5, 12, 15, 20, 21);
+// separator back to `:(?:\\?\/){2}|%3A%2F%2F` (rows 7-9, 12-14, 16, 18, 19); decode once instead of until stable
+// (rows 7, 13, 14, 16); drop the still-encoded-at-the-limit guard (row 17); fail closed on every decoded match (rows 7-9, 11, 13, 14, 16, 18, 19).
+{
+  const deep = `https%3A%2F%2FSECRET%2F%${'25'.repeat(9)}40rpc.example`; // the `@` sits one level past the decode limit
+  const rows: [string, string][] = [
+    ['https://SECRET%2Fpart@rpc.example/path?next=https%3A%2F%2Fother.example', 'https://rpc.example/…'],
+    ['https%3A%2F%2FSECRET%2Fpart@rpc.example/path', '<invalid url>'],
+    ['https%3A%2F%2FSECRET%2Fpart%40rpc.example', '<invalid url>'],
+    ['https%3A%2F%2Fuser%40SECRET%2Fpart@rpc.example/path', '<invalid url>'],
+    ['https%3A%2F%2Fuser%40SECRET%2Fpart%40rpc.example/path', '<invalid url>'],
+    ['https%3A%2F%2Fu%3ASECRET%3Fx%40rpc.example%2Fp', '<invalid url>'],
+    ['https%253A%252F%252FSECRET%2540rpc.example', 'https://rpc.example'],
+    ['https:%2F%2FSECRET@rpc.example', 'https://rpc.example'],
+    ['https%3A//SECRET@rpc.example', 'https://rpc.example'],
+    ['https:\\/\\/SECRET@rpc.example\\/v2\\/KEY', 'https://rpc.example/…'],
+    ['url%3Dhttps%3A%2F%2Frpc.example%2Fv2%2FSECRET', 'url%3Dhttps://rpc.example/…'],
+    ['https%253A%252F%252Fuser%2540SECRET%252Fpart%2540rpc.example', '<invalid url>'],
+    ['https%253A//SECRET@rpc.example', 'https://rpc.example'],
+    ['https:%252F%252FSECRET@rpc.example', 'https://rpc.example'],
+    ['https%3A%2F%2FSECRET%2Fpart%2540rpc.example', '<invalid url>'],
+    ['https%25253A%25252F%25252FSECRET%252540rpc.example%25252Fv2%25252FKEY', 'https://rpc.example/…'],
+    [deep, '<invalid url>'],
+    ['https:%5C%5CSECRET@rpc.example', 'https://rpc.example'],
+    ['https:\\\\SECRET@rpc.example', 'https://rpc.example'],
+    ['https%3A%2F%2Fuser%40SECRET%3Fq%40rpc.example', '<invalid url>'],
+    ['https%3A%2F%2Fuser%40SECRET%23f%40rpc.example', '<invalid url>'],
+  ];
+  rows.forEach(([s, want], i) => {
+    const out = scrubUrls(`url: ${s} end`);
+    check(`scrubUrls closes the encoded-URL family (row ${i + 1})`, out === `url: ${want} end` && !/secret/i.test(out), out);
+  });
+}
 {
   // A node that fails the way an HTTP transport does: its error text quotes the URL it called.
   const leaky = { request: async () => { throw new Error('HTTP request failed.\n\nStatus: 401\nURL: https://base-mainnet.example.com/v2/SECRETKEY\nRequest body: {}'); } };
@@ -252,6 +317,62 @@ console.log('registry');
   const t1 = Date.now();
   await new Registry({ mode: 'auto', url: 'https://registry-mirror.example/api/deployments', fetchFn: hang, timeoutMs: 200, onWarning: () => {} }).ready();
   check('ready(): an unreachable site delays the first call by at most timeoutMs', Date.now() - t1 < 1_000 && timeouts.length === 1);
+
+  // A registry that sends its headers and then stalls its body must not hold ready() past the
+  // deadline: resilientFetch stops its timer at the headers, so the body needs one of its own.
+  // Red on ee9e99d (registry awaited res.json() with no deadline: the race below reports 'hung').
+  // Mutant: registry reads `await res.json()` instead of readJson(res, ...) -> hung (red).
+  // Mutant: readJson returns `await res.json()` without the race -> hung (red).
+  // Mutant: readJson drops the cancel of a non-2xx body -> the 404/500 rows go red.
+  const raceHang = async (p: Promise<unknown>, ms: number): Promise<'done' | 'hung'> => {
+    let tm: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([p.then(() => 'done' as const), new Promise<'hung'>((r) => { tm = setTimeout(() => r('hung'), ms); })]);
+    } finally { clearTimeout(tm); }
+  };
+  const bodyRows: Array<[string, (c: ReadableStreamDefaultController<Uint8Array>) => void]> = [
+    ['no byte', () => {}],
+    ['a partial document', (c) => c.enqueue(new TextEncoder().encode('{"schema":1,"vers'))],
+  ];
+  for (const [label, start] of bodyRows) {
+    const stallWarn: string[] = [];
+    let stallCancelled = 0;
+    const stallFetch = (async () => new Response(new ReadableStream<Uint8Array>({ start, cancel() { stallCancelled++; } }), { status: 200 })) as unknown as typeof fetch;
+    const r = new Registry({ mode: 'auto', url: `https://registry-stall.example/${label.length}`, fetchFn: stallFetch, timeoutMs: 200, onWarning: (m) => stallWarn.push(m) });
+    const t2 = Date.now();
+    const out = await raceHang(r.ready(), 2_000);
+    check(`ready(): a body that stalls after ${label} fails by name within the deadline`,
+      out === 'done' && Date.now() - t2 < 1_000 && stallWarn.some((m) => m.includes('body not read within 200 ms')), `${out} ${stallWarn.join(' | ')}`);
+    // The deadline cancels the read, so a later refresh does not leave this download running.
+    // Red on 152cf3a (res.json() kept reading). Mutant: drop the reader.cancel() on the deadline (red).
+    check(`ready(): the deadline cancels the stalled body (${label})`, stallCancelled === 1, String(stallCancelled));
+  }
+  {
+    // Control: a slow body that completes inside the deadline is merged.
+    const slowBody = (async () => new Response(new ReadableStream<Uint8Array>({
+      start(c) {
+        setTimeout(() => { c.enqueue(new TextEncoder().encode(JSON.stringify({ schema: 1, versions: [{ version: '2.0.0', status: 'live', chains: { 10: V2 } }] }))); c.close(); }, 50);
+      },
+    }), { status: 200 })) as unknown as typeof fetch;
+    const r = new Registry({ mode: 'auto', remoteVersions: true, url: 'https://registry-slow.example/r', fetchFn: slowBody, timeoutMs: 500, onWarning: () => {} });
+    const out = await raceHang(r.ready(), 2_000);
+    check('ready(): a body that completes inside the deadline is merged (control)', out === 'done' && r.resolve(10).version === '2.0.0', out);
+  }
+  // A refused answer is not read: its body is cancelled so the connection is released.
+  for (const status of [404, 500, 200]) {
+    let cancelled = 0;
+    const body = new ReadableStream<Uint8Array>({
+      start(c) { if (status === 200) { c.enqueue(new TextEncoder().encode('{"schema":1,"versions":[]}')); c.close(); } },
+      cancel() { cancelled++; },
+    });
+    const fetchFn = (async () => new Response(body, { status })) as unknown as typeof fetch;
+    await raceHang(new Registry({ mode: 'auto', url: `https://registry-status.example/${status}`, fetchFn, timeoutMs: 200, onWarning: () => {} }).ready(), 2_000);
+    let cgCancelled = 0;
+    const cgFetch = (async () => new Response(new ReadableStream<Uint8Array>({ cancel() { cgCancelled++; } }), { status: status === 200 ? 404 : status })) as unknown as typeof fetch;
+    const cg = status === 200 ? undefined : await raceHang(fromCoinGecko(cgFetch, 'USDC', 8453), 2_000);
+    if (status === 200) check('registry: a 200 body is read, not cancelled (control)', cancelled === 0, String(cancelled));
+    else check(`registry and CoinGecko: an HTTP ${status} body is cancelled, not read`, cancelled === 1 && cgCancelled >= 1 && cg === 'done', `${cancelled} ${cgCancelled} ${cg}`);
+  }
 
   // Two clients in one process: one download, but BOTH registries learn the new addresses.
   let downloads = 0;
@@ -684,6 +805,30 @@ console.log('client · 1.x');
     () => blaze.quote({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amount: '2', amountIn: 10n ** 18n }), 'bad_request');
   check('amount and amountIn that agree are accepted',
     (await blaze.quote({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amount: '1', amountIn: 10n ** 18n })).amountIn === 10n ** 18n);
+  // `amount` (human units) is a decimal string. A number, bigint, boolean or object used to reach `.trim()` and fail
+  // with a bare "amount.trim is not a function"; it is still refused, now with a message that names the fix.
+  // Red on de887ce (message check). Mutants: drop the typeof guard in toBaseUnits (message red);
+  // pass `String(req.amount)` to toBaseUnits in amountOf (1, 1.5 and 0.1 + 0.2 then quote: refusal red).
+  {
+    const { toBaseUnits } = await import('../src/erc20.js');
+    const NOT_STRING = /amount must be a decimal string such as "1\.5", got a /;
+    const shapes: [string, unknown][] = [
+      ['1', 1], ['1.5', 1.5], ['0.1 + 0.2', 0.1 + 0.2], ['2^53 + 2', 2 ** 53 + 2], ['1e21', 1e21], ['NaN', NaN],
+      ['1n', 1n], ['true', true], ['an object printing "1"', { toString: () => '1' }],
+    ];
+    for (const [label, amount] of shapes) {
+      for (const [path, extra] of [['amount alone', {}], ['amount with amountIn', { amountIn: 10n ** 18n }]] as const) {
+        let why = 'did not throw';
+        try { await blaze.quote({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amount: amount as never, ...extra }); }
+        catch (e) { why = `${e instanceof BlazeError ? e.code : (e as Error)?.name}: ${(e as Error)?.message}`; }
+        check(`quote(${path}, amount ${label}) → bad_request naming the decimal string`, why.startsWith('bad_request: ') && NOT_STRING.test(why), why);
+      }
+      let direct = 'did not throw';
+      try { toBaseUnits(amount as never, 18); } catch (e) { direct = (e as Error).message; }
+      check(`toBaseUnits(${label}) names the decimal string`, NOT_STRING.test(direct), direct);
+    }
+    eq('toBaseUnits(" 1.5 ") still parses a padded string (control)', toBaseUnits(' 1.5 ', 6), 1_500_000n);
+  }
 
   const { provider: wrong } = mockProvider({ chainId: 1 });
   await throwsCode('node on the wrong chain → rpc_chain_mismatch',
@@ -1433,6 +1578,56 @@ console.log('misc');
   const slow = () => new Promise<number>((r) => { calls++; setTimeout(() => r(7), 10); });
   const [a, b] = await Promise.all([singleflight('k', slow), singleflight('k', slow)]);
   check('singleflight shares one execution', a === 7 && b === 7 && calls === 1);
+  // Redirects: the registry and the third-party token sources are read through resilientFetch; a 3xx must not
+  // move the read to a host that was not asked (the RPC transport already sets redirect: 'error', rpc.ts).
+  // Red on ecb4d07 (fetch followed every redirect). Mutant: drop `redirect: 'error'` from the init in resilientFetch.
+  {
+    const { createServer } = await import('node:http');
+    const listen = (h: Parameters<typeof createServer>[1]) => new Promise<{ url: string; close: () => void }>((ok) => {
+      const srv = createServer(h).listen(0, '127.0.0.1', () => {
+        const a = srv.address() as { port: number };
+        ok({ url: `http://127.0.0.1:${a.port}`, close: () => { srv.closeAllConnections(); srv.close(); } });
+      });
+    });
+    let landed = 0;
+    const target = await listen((_q, r) => { landed++; r.writeHead(200, { 'content-type': 'application/json' }); r.end('{}'); });
+    for (const status of [301, 302, 303, 307, 308]) {
+      for (const method of ['GET', 'POST']) {
+        const hop = await listen((_q, r) => { r.writeHead(status, { location: `${target.url}/elsewhere` }); r.end(); });
+        let out = 'no answer';
+        try { out = `followed to ${(await resilientFetch(fetch, `${hop.url}/api`, { method, body: method === 'POST' ? '{}' : undefined }, { retries: 0, timeoutMs: 2_000 })).status}`; }
+        catch { out = 'refused'; }
+        check(`resilientFetch: a ${status} on ${method} is refused, not followed`, out === 'refused' && landed === 0, `${out}, ${landed} request(s) reached the other host`);
+        hop.close();
+      }
+    }
+    let direct = 0;
+    try { direct = (await resilientFetch(fetch, `${target.url}/api`, undefined, { retries: 0, timeoutMs: 2_000 })).status; } catch { /* counted below */ }
+    check('resilientFetch: a 200 from the asked host still reads (control)', direct === 200 && landed === 1, `${direct}, ${landed}`);
+    target.close();
+    // Every caller and every attempt carries it; a caller's own redirect choice is kept (the init is theirs).
+    const seen: [string, RequestRedirect | undefined][] = [];
+    const spyOf = (who: string, first = 200) => {
+      let k = 0;
+      return (async (_u: string, init?: RequestInit) => {
+        seen.push([who, init?.redirect]);
+        return new Response('{}', { status: k++ === 0 ? first : 200, headers: { 'retry-after': '0' } });
+      }) as unknown as typeof fetch;
+    };
+    __resetResilience();
+    await new Registry({ mode: 'auto', url: 'https://registry-mirror.example/api/deployments', fetchFn: spyOf('registry'), timeoutMs: 500, onWarning: () => {} }).ready();
+    await fromCoinGecko(spyOf('coingecko'), 'USDC', 8453);
+    const { fromDexscreener } = await import('../src/find/sources.js');
+    await fromDexscreener(spyOf('dexscreener'), 'USDC', 8453);
+    await resilientFetch(spyOf('retry after a 502', 502), 'https://x.test', undefined, { retries: 2, backoffMs: 1 });
+    const who = [...new Set(seen.map(([w]) => w))];
+    eq('every resilientFetch caller asked for redirect: error', who, ['registry', 'coingecko', 'dexscreener', 'retry after a 502']);
+    eq('... on every attempt', seen.filter(([, r]) => r !== 'error'), []);
+    eq('... and the retry made two attempts', seen.filter(([w]) => w === 'retry after a 502').length, 2);
+    seen.length = 0;
+    await resilientFetch(spyOf('caller'), 'https://x.test', { redirect: 'follow' }, { retries: 0 });
+    eq('a caller that passes its own redirect keeps it (control)', seen, [['caller', 'follow']]);
+  }
   eq('deep link', deepLink({ chain: 'base', tokenIn: 'ETH', tokenOut: 'BZPX', amount: '0.5' }), 'https://blazephoenix.xyz/?tab=swap&chain=8453&in=ETH&out=BZPX&amt=0.5');
 }
 
@@ -1445,6 +1640,8 @@ const LEAKS = [
   'HTTP request failed.\n\nURL: https://base-mainnet.example.com/v2/SECRETKEY\nRequest body: {}\nDetails: fetch failed',
   'HTTP request failed.\n\nStatus: 429\nURL: https://base-mainnet.example.com/v2/SECRETKEY\nDetails: rate limit',
   'The request took too long to respond.\n\nURL: https://base-mainnet.example.com/v2/SECRETKEY\nDetails: TimeoutError',
+  'JSON-escaped URL in a body.\n\n{"url":"https:\\/\\/base-mainnet.example.com\\/v2\\/SECRETKEY"}',
+  'Percent-encoded URL in a body.\n\nnext=https%3A%2F%2Fbase-mainnet.example.com%2Fv2%2FSECRETKEY',
 ];
 function causeText(e: unknown): string {
   const out: string[] = [];
@@ -1580,8 +1777,12 @@ for (const leak of LEAKS) {
 {
   const { provider } = mockProvider();
   const blaze = new BlazePhoenix({ rpc: { base: provider }, registry: { mode: 'embedded' }, retries: 0 });
-  for (const chain of ['solana', 999999, '0x2105', '', 'base mainnet']) {
-    await throwsCode(`resolveChain(${JSON.stringify(chain)}) → bad_chain`, () => resolveChain(chain as never), 'bad_chain');
+  // Red on 5950aa3: an inherited key ('constructor', '__proto__', 'toString') read the alias table's prototype and
+  // came back truthy, and a non-primitive was String()-ed into an alias ([8453] -> '8453', { toString } -> 'base').
+  // Mutant: resolveChain back to `ALIASES[String(chain).trim().toLowerCase()]` without the typeof and Object.hasOwn guards.
+  const show = (c: unknown) => (typeof c === 'bigint' ? `${c}n` : JSON.stringify(c));
+  for (const chain of ['solana', 999999, '0x2105', '', 'base mainnet', 'constructor', '__proto__', 'toString', [8453], { toString: () => 'base' }, 8453n]) {
+    await throwsCode(`resolveChain(${show(chain)}) → bad_chain`, () => resolveChain(chain as never), 'bad_chain');
     for (const [name, fn] of [
       ['quote', () => blaze.quote({ chain: chain as never, tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 1n })],
       ['buildSwap', () => blaze.buildSwap({ chain: chain as never, tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 1n, recipient: EVIL })],
@@ -1590,11 +1791,47 @@ for (const leak of LEAKS) {
       ['getFills', () => blaze.getFills({ chain: chain as never })],
       ['resolveDeployment', () => blaze.resolveDeployment({ chain: chain as never })],
     ] as [string, () => unknown][]) {
-      await throwsCode(`${name}(chain ${JSON.stringify(chain)}) → bad_chain`, fn, 'bad_chain');
+      await throwsCode(`${name}(chain ${show(chain)}) → bad_chain`, fn, 'bad_chain');
     }
   }
   eq('a padded alias still resolves (control)', resolveChain(' base '), 8453);
   eq('8453 still resolves (control)', resolveChain(8453), 8453);
+  eq('tryResolveChain: an inherited key is not a chain', ['constructor', '__proto__', 'hasOwnProperty'].map((c) => tryResolveChain(c)), [undefined, undefined, undefined]);
+  eq('tryResolveChain: a non-primitive is not a chain', [[8453], { toString: () => 'base' }, 8453n].map((c) => tryResolveChain(c as never)), [undefined, undefined, undefined]);
+  eq('tryResolveChain: 8453 and "base" still resolve (control)', [tryResolveChain(8453), tryResolveChain('base')], [8453, 8453]);
+  // `exact` is a boolean switch: a truthy non-boolean ("false", 1) used to switch it on silently.
+  // Red on 5950aa3. Mutant: drop the typeof req.exact guard in buildSwap.
+  for (const exact of ['false', 'true', 1, 0]) {
+    await throwsCode(`buildSwap(exact ${JSON.stringify(exact)}) → bad_request`,
+      () => blaze.buildSwap({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 1n, recipient: EVIL, exact: exact as never }), 'bad_request');
+  }
+  // null means "not set", as for amountIn and amount (control). A throw is counted as a failure, so the rest of the suite still runs.
+  // Red on ee9e99d with the mutant `req?.exact != null` → `req?.exact !== undefined` in buildSwap.
+  {
+    let built: unknown, why = '';
+    try { built = await blaze.buildSwap({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 1n, recipient: EVIL, exact: null as never }); }
+    catch (e) { why = `threw ${e instanceof BlazeError ? `BlazeError ${e.code}` : (e as Error)?.name}: ${String((e as Error)?.message).slice(0, 120)}`; }
+    check('buildSwap(exact null) builds like an absent exact (control)', !!built, why);
+  }
+  // 7092 — a JS number above 2^53 has already lost digits, yet String(n) is plain digits until 1e21 and passes the
+  // INT pattern of client.ts, so the SDK quoted and signed for a rounded amount. 1e21 and above print as 1e+21 and were refused.
+  // Red on 5950aa3. Mutant: drop the Number.isSafeInteger guards in amountOf and pair (amountIn and userMinOut).
+  {
+    const INT_SRC = readFileSync(new URL('../src/client.ts', import.meta.url), 'utf8');
+    check('number amounts: client.ts INT is /^\\d{1,78}$/', INT_SRC.includes('const INT = /^\\d{1,78}$/;'));
+    const INT = /^\d{1,78}$/;
+    eq('number amounts: 2^53 < n < 1e21 prints as digits and passes INT; 1e21 does not',
+      [2 ** 53 + 2, 9007199254740993, 1e20, 1e21].map((n) => INT.test(String(n))), [true, true, true, false]);
+    eq('number amounts: 9007199254740993 as a number is already 9007199254740992', String(9007199254740993), '9007199254740992');
+    for (const n of [2 ** 53, 2 ** 53 + 2, 1e20, 1e21, 1.5, -1, Number.NaN]) {
+      await throwsCode(`quote(amountIn ${n} as a number) → bad_request`,
+        () => blaze.quote({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amountIn: n as never }), 'bad_request');
+      await throwsCode(`buildSwap(userMinOut ${n} as a number) → bad_request`,
+        () => blaze.buildSwap({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 1n, recipient: EVIL, userMinOut: n as never }), 'bad_request');
+    }
+    const q = await blaze.quote({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 2 ** 53 - 1 as never });
+    eq('a safe integer number amountIn still quotes, exactly (control)', q.amountIn, 2n ** 53n - 1n);
+  }
 }
 // 4731 — decodeRevertData reports a `code` only for an enumerated protocol error or a Panic.
 {

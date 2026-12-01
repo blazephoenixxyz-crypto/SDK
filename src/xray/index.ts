@@ -45,7 +45,7 @@ function normInput(input: XrayInput): XrayInput {
 }
 
 function* xrayProgram(input: XrayInput, io: Io): Gen<XrayReport> {
-  if (input === null || typeof input !== 'object' || !XRAY_DEPLOYMENTS[input.chainId]) throw new XrayError('bad_input', 'chainId');
+  if (input === null || typeof input !== 'object' || typeof input.chainId !== 'number' || !Object.hasOwn(XRAY_DEPLOYMENTS, input.chainId)) throw new XrayError('bad_input', 'chainId');
   if (typeof input.token !== 'string' || !ADDR.test(input.token)) throw new XrayError('bad_input', 'token');
   if (typeof input.amountIn !== 'bigint' || input.amountIn <= 0n) throw new XrayError('bad_input', 'amountIn');
   if (input.maxTaxBps === undefined) throw new XrayError('bad_input', 'maxTaxBps is an owner decision: pass it');

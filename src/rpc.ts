@@ -79,10 +79,30 @@ export function redact(url: string): string {
   }
 }
 
+/** How many percent-decoding rounds scrubUrls spends on one encoded URL before it fails closed. */
+const DECODE_ROUNDS = 8;
+
 /** Every URL inside a message, redacted. A transport's error text quotes the URL it called,
  *  key and all, so a message is scrubbed before it leaves the router. */
 export function scrubUrls(text: string): string {
-  return text.replace(/\b(?:https?|wss?):\/\/[^\s"'<>]+/gi, (m) => redact(m));
+  // `://` also reaches a message JSON-escaped (`:\/\/`), percent-encoded once or more (`%3A%2F%2F`, `%253A%252F%252F`),
+  // partly encoded (`:%2F%2F`, `%3A//`) or with backslashes (`:\\`, `%5C`), which a URL parser reads as `/`.
+  // No leading `\b`: a URL after a percent-encoded delimiter (`url%3Dhttps…`) follows a word character.
+  return text.replace(/(?:https?|wss?)(?::|%(?:25)*3A)(?:\\?\/|\\|%(?:25)*(?:2F|5C)){2}[^\s"'<>]+/gi, (m) => {
+    let u = m.replace(/\\\//g, '/');
+    // Decode only a URL whose own separator is encoded; a literal URL keeps its escapes (`%2F` in userinfo stays userinfo).
+    if (!/^[a-z]+:\/\//i.test(u)) {
+      // Until stable, at most DECODE_ROUNDS times: still encoded after that cannot be read, so it fails closed.
+      try {
+        for (let i = 0; i < DECODE_ROUNDS && decodeURIComponent(u) !== u; i++) u = decodeURIComponent(u);
+        if (decodeURIComponent(u) !== u) return '<invalid url>';
+      } catch { return '<invalid url>'; }
+      // An `@` anywhere past the authority means a decoded `/ ? #` split it (mixed or ambiguous encoding):
+      // which part was the credential cannot be told, so fail closed.
+      try { const p = new URL(u); if ((p.pathname + p.search + p.hash).includes('@')) return '<invalid url>'; } catch { return '<invalid url>'; }
+    }
+    return redact(u);
+  });
 }
 
 export function transportFrom(src: RpcSource, opts: TransportOptions = {}): Transport {

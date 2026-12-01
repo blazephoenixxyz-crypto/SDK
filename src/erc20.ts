@@ -121,6 +121,10 @@ export function toBaseUnits(amount: string, decimals: number): bigint {
   if (!Number.isInteger(decimals) || decimals < 0 || decimals > 77) {
     throw new Error(`invalid decimals: ${decimals}`);
   }
+  // A JS number has already been rounded by the time it arrives (0.1 + 0.2, 1e21): take the decimal string only.
+  if (typeof amount !== 'string') {
+    throw new Error(`amount must be a decimal string such as "1.5", got a ${typeof amount}`);
+  }
   const s = amount.trim();
   const m = /^(\d+)(?:\.(\d+))?$/.exec(s);
   if (!m) throw new Error(`invalid amount: "${amount}" (use e.g. "1.5")`);

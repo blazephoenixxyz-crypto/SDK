@@ -82,7 +82,8 @@ export async function resilientFetch(
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
-      res = await fetchFn(url, { ...init, signal: ctrl.signal });
+      // A 3xx must not move the read to a host that was not asked; a caller's own `redirect` is kept.
+      res = await fetchFn(url, { redirect: 'error', ...init, signal: ctrl.signal });
       if (!isTransient(res)) return res;
       if (attempt === retries) return res;
     } catch (e) {
@@ -95,6 +96,35 @@ export async function resilientFetch(
   }
   /* istanbul ignore next -- loop always returns or throws */
   throw lastErr instanceof Error ? lastErr : new Error('request failed');
+}
+
+/** Read a JSON body within `ms`. resilientFetch stops its timer at the headers, so a source that
+ *  stalls its body would otherwise hold the caller with no deadline. A non-2xx answer is not read:
+ *  its body is cancelled so the connection is released. */
+export async function readJson(res: Response, ms: number): Promise<unknown> {
+  if (!res.ok) {
+    res.body?.cancel().catch(() => {});
+    throw new Error(`HTTP ${res.status}`);
+  }
+  // An owned reader, so the deadline can cancel the read instead of leaving the download running.
+  const reader = res.body?.getReader();
+  if (!reader) return res.json();
+  const body = (async () => {
+    const dec = new TextDecoder();
+    let text = '';
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      text += dec.decode(value, { stream: true });
+    }
+    return JSON.parse(text + dec.decode()) as unknown;
+  })();
+  body.catch(() => {});
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => { reader.cancel().catch(() => {}); reject(new Error(`body not read within ${ms} ms`)); }, ms);
+  });
+  try { return await Promise.race([body, late]); } finally { clearTimeout(timer); }
 }
 
 /** Test hook. */
