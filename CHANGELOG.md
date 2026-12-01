@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased — usdValue: marginal price and price impact
+
+- `usdValue` adds `marginalUnitPrice`, `marginalUsdValue`, `marginalUsd`, `impactBps` and `reference`
+  (the reference ladder). `usdValue` / `usd` keep their meaning: the exit value of the amount.
+- `unitPrice` is now the marginal price (USD per whole token at the reference size), no longer
+  `usdValue / amountIn`, which is the average price of the amount's own quote and fell with size
+  (1M WETH on Base read 8.30 USD per WETH against about 1,644 at the margin).
+- A token other than the dollar token now takes two eth_calls whenever its `decimals()` reads (the
+  ladder needs it from the first); one when `decimals()` fails and the direct route touches no other
+  token. The bound stays at most 4.
+
 ## 1.9.0 — Phoenix Check: execution cross-check; optional third-party signals
 
 - Every quote and swap also reads the Quoter's dry-run of the same request (`previewPlanExact`)

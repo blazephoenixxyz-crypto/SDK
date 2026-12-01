@@ -6,7 +6,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   decodeErrorResult as viemDecodeError, decodeFunctionData, encodeAbiParameters, encodeErrorResult, encodeEventTopics, encodeFunctionResult,
-  getAbiItem, getAddress, parseAbi, toEventSelector, toFunctionSelector, type AbiFunction,
+  getAbiItem, getAddress, parseAbi, parseUnits, toEventSelector, toFunctionSelector, type AbiFunction,
 } from 'viem';
 import { formatAbiItem } from 'viem/utils';
 import { BLAZE_ERRORS_ABI, ERC20_ABI, QUOTER_ABI, ROUTER_ABI, SOLVER_ABI } from '../src/abis.js';
@@ -28,7 +28,7 @@ import {
   USD_E18, aggregateQuotedPrices, crossChainAverage, crossChainPrice, formatQuotedUsd, impactKindMeasured, quotedUnitPriceUsd, wholeToBase,
   type QuotedDepthPoint, type QuotedPriceAggregate, type QuotedPricePoint,
 } from '../src/crossChain.js';
-import { MULTICALL3, MULTICALL3_ABI, USD_MAX_VIAS, usdFromVias, type UsdReadings } from '../src/usd.js';
+import { MULTICALL3, MULTICALL3_ABI, USD_MAX_VIAS, usdFromVias, usdReferenceSizes, type UsdReadings } from '../src/usd.js';
 import type { Address, Hex, Hop, Preview, Route } from '../src/types.js';
 
 let passed = 0, failed = 0;
@@ -1297,6 +1297,42 @@ console.log('client · decimals');
     () => blaze.quote({ chain: 'base', tokenIn: USDC, tokenOut: 'WETH', amount: '1', amountIn: 10n ** 18n }), 'bad_request');
 }
 
+console.log('usd · marginal price (parity vector shared with the API and the Hermes plugin)');
+{
+  // test/fixtures/usd-marginal-parity.json: the expected values come from an independent exact-rational
+  // oracle, not from this code. The same file is in the API and the Hermes plugin tests.
+  // Mutant that must die (on the 1M WETH case): marginal := usdValue / amountIn (the amount's own quote).
+  type J = { name: string; readings: Record<string, unknown> & { vias: unknown[]; reference: { amountIn: string; vias: unknown[] }[] };
+    expect: { usdValue: string | null; chosen: number | null; final: boolean; marginalPriceE18: string | null; marginalUsdValue: string | null; impactBps: number | null } };
+  const vec = JSON.parse(readFileSync(new URL('../test/fixtures/usd-marginal-parity.json', import.meta.url), 'utf8')) as { constants: Record<string, unknown>; cases: J[] };
+  eq('parity vector: constants are the SDK ladder', vec.constants, { probeDivisor: '10000', ladderStep: '1000', ladderRungs: 4 });
+  const big = (x: unknown) => (typeof x === 'string' && /^\d+$/.test(x) ? BigInt(x) : x);
+  const legs = (ls: Record<string, unknown>[]) => ls.map((l) => ({ ...l, amountIn: BigInt(l.amountIn as string), ...(l.netOut !== undefined ? { netOut: BigInt(l.netOut as string) } : {}) }));
+  const vias = (vs: unknown[]) => (vs as { path: Address[]; legs: Record<string, unknown>[] }[]).map((v) => ({ path: v.path, legs: legs(v.legs) }));
+  for (const c of vec.cases) {
+    const r = c.readings;
+    const v = usdFromVias({
+      chainId: r.chainId as number, version: '1.0.0', dollarToken: r.dollarToken as Address, dollarDecimals: r.dollarDecimals as number,
+      token: r.token as Address, amountIn: big(r.amountIn) as bigint, tokenDecimals: r.tokenDecimals as number | null, blockNumber: 1n,
+      vias: vias(r.vias) as UsdReadings['vias'], reference: r.reference.map((g) => ({ amountIn: BigInt(g.amountIn), vias: vias(g.vias) })) as UsdReadings['reference'], rpcRequests: 2,
+    });
+    const priceE18 = v.unitPrice === 'not measured' ? null : parseUnits(v.unitPrice, 18).toString();
+    eq(`parity: ${c.name}`,
+      [v.usdValue?.toString() ?? null, v.reference?.chosen ?? null, v.reference?.final ?? false, priceE18, v.marginalUsdValue?.toString() ?? null, v.impactBps],
+      [c.expect.usdValue, c.expect.chosen, c.expect.final, c.expect.marginalPriceE18, c.expect.marginalUsdValue, c.expect.impactBps]);
+    eq(`parity: ${c.name} — unitPrice is the marginal price, never "0"`, [v.unitPrice === v.marginalUnitPrice, v.unitPrice !== '0' && v.marginalUsd !== '0'], [true, true]);
+  }
+  // Ranges of the ladder: decimals 0, 4, 6, 18; amount below, at and above the probe (±1).
+  eq('usdReferenceSizes: 18 decimals, 1 WETH', usdReferenceSizes(18, 10n ** 18n), [10n ** 14n, 10n ** 17n, 10n ** 18n]);
+  eq('usdReferenceSizes: 18 decimals, 1M WETH', usdReferenceSizes(18, 10n ** 24n), [10n ** 14n, 10n ** 17n, 10n ** 20n, 10n ** 23n]);
+  eq('usdReferenceSizes: probe − 1, probe, probe + 1', [usdReferenceSizes(18, 10n ** 14n - 1n), usdReferenceSizes(18, 10n ** 14n), usdReferenceSizes(18, 10n ** 14n + 1n)],
+    [[10n ** 14n - 1n], [10n ** 14n], [10n ** 14n, 10n ** 14n + 1n]]);
+  eq('usdReferenceSizes: 1 base unit is its own reference', usdReferenceSizes(18, 1n), [1n]);
+  eq('usdReferenceSizes: 6 decimals', usdReferenceSizes(6, 10n ** 12n), [100n, 100_000n, 100_000_000n, 100_000_000_000n]);
+  eq('usdReferenceSizes: 0 decimals skips the rungs that round to 0', usdReferenceSizes(0, 10n ** 9n), [100n, 100_000n]);
+  eq('usdReferenceSizes: 4 decimals starts at 1 base unit', usdReferenceSizes(4, 10n ** 12n), [1n, 1000n, 1_000_000n, 1_000_000_000n]);
+}
+
 console.log('client · usdValue');
 {
   // USD value from the Quoter only: one Multicall3.aggregate3 (two when the direct route
@@ -1336,9 +1372,10 @@ console.log('client · usdValue');
       [key(WETH, USDC)]: (a) => ({ netOut: a === 10n ** 18n ? 2_000_000_000n : 0n }),
     }) });
     const v = await blaze.usdValue({ chain: 'base', token: TKN, amountIn: 10n ** 18n });
-    eq('usdValue agree: direct and via WETH both measured, one eth_call, one block',
+    // two eth_calls: the reference ladder needs decimals(token) from the first (1e14, 1e17, 1e18 x 2 legs)
+    eq('usdValue agree: direct and via WETH both measured, two eth_calls, one block',
       [v.usdValue, v.usd, v.vias.map((x) => [x.path.length, x.status, x.usd]), v.spread, v.rpc.requests, agg().length, previews(), v.blockNumber, v.label],
-      [2_000_000n, '2', [[2, 'measured', 2_000_000n], [3, 'measured', 2_000_000n]], { min: 2_000_000n, max: 2_000_000n, diff: 0n, bps: 0 }, 1, 1, 3, 0x101n, 'USD (via USDC)']);
+      [2_000_000n, '2', [[2, 'measured', 2_000_000n], [3, 'measured', 2_000_000n]], { min: 2_000_000n, max: 2_000_000n, diff: 0n, bps: 0 }, 2, 2, 12, 0x101n, 'USD (via USDC)']);
   }
   // one via fails inside the multicall — mutant: aggregate3 with allowFailure=false
   {
@@ -1385,7 +1422,8 @@ console.log('client · usdValue');
     const e = await blaze.usdValue({ chain: 'base', token: 'ETH', amountIn: 10n ** 18n });
     eq('usdValue: WETH and ETH have no via WETH (the direct quote already is WETH → USDC)',
       [w.vias.map((x) => x.path), e.vias.length, w.usdValue, e.usdValue, w.unitPrice, previews()],
-      [[[WETH, USDC]], 1, 3_000_000_000n, 3_000_000_000n, '3000', 2]);
+      // the flat mock answers $3000 at every size, so the 1e14 reference reads $3000 too: 3e7 per WETH
+      [[[WETH, USDC]], 1, 3_000_000_000n, 3_000_000_000n, '30000000', 10]);
   }
   // empty route / netOut 0 / scaled below 1 unit — mutants: each of the three guards removed
   {
@@ -1448,7 +1486,7 @@ console.log('client · usdValue');
     const blaze = new BlazePhoenix({ rpc: { robinhood: provider }, registry: { mode: 'embedded' }, cacheTtlMs: 0 });
     const v = await blaze.usdValue({ chain: 'robinhood', token: TKN, amountIn: 10n ** 18n, blockNumber: 0x200n });
     eq('usdValue on Robinhood Chain: the reported block is the pinned block, read from ArbSys',
-      [calls.filter((c) => c.fn === 'multicall.aggregate3').map((c) => c.block), v.blockNumber, v.usdValue], [[pin(0x200n)], 0x200n, 2_000_000n]);
+      [calls.filter((c) => c.fn === 'multicall.aggregate3').map((c) => c.block), v.blockNumber, v.usdValue], [[pin(0x200n), pin(0x200n)], 0x200n, 2_000_000n]);
   }
   // ArbSys answers nothing — mutant: the decode error of blockOf not wrapped (a raw viem error, or a value)
   {
@@ -1467,7 +1505,7 @@ console.log('client · usdValue');
     }) });
     const v = await blaze.usdValue({ chain: 'base', token: TKN, amountIn: 10n ** 18n });
     eq('usdValue: with the direct quote reverting, no via is discovered from another leg',
-      [v.rpc.requests, agg().length, v.vias.length, v.usdValue], [1, 1, 2, 3_000_000n]);
+      [v.rpc.requests, agg().length, v.vias.length, v.usdValue], [2, 2, 2, 3_000_000n]);
   }
   // cap 8 vias; route order; T, USDC, WETH and repeats skipped — mutants: `>=` → `>`, no dedup
   {
@@ -1490,16 +1528,48 @@ console.log('client · usdValue');
   }
   // parity vector (the hosted decoder tests the same case) — mutants: usd / unitPrice scale
   {
-    const want = ['3', '1.5', 3_000_000n, { min: 3_000_000n, max: 5_000_000n, diff: 2_000_000n, bps: 4000 }];
+    // unitPrice is the marginal price now, not usdValue / amountIn (1.5): without reference readings it
+    // is not measured; the flat mock reads $3 at the 1e14 reference, so 30000 per token.
+    const want = ['3', 'not measured', 3_000_000n, { min: 3_000_000n, max: 5_000_000n, diff: 2_000_000n, bps: 4000 }];
     const p = usdFromVias(readings({ amountIn: 2n * 10n ** 18n, vias: [direct(5_000_000n), viaX(WETH, 10n ** 15n, 10n ** 18n, 3_000_000_000n)] }));
-    eq('usdFromVias parity vector: 2e18 → "3" USD, unit 1.5, spread 4000 bps', [p.usd, p.unitPrice, p.usdValue, p.spread], want);
+    eq('usdFromVias parity vector: 2e18 → "3" USD, no reference → unit not measured, spread 4000 bps', [p.usd, p.unitPrice, p.usdValue, p.spread], want);
     const { blaze } = setup({ usd: table({
       [key(TKN, USDC)]: () => ({ netOut: 5_000_000n }),
       [key(TKN, WETH)]: () => ({ netOut: 10n ** 15n }),
       [key(WETH, USDC)]: () => ({ netOut: 3_000_000_000n }),
     }) });
     const v = await blaze.usdValue({ chain: 'base', token: TKN, amountIn: '2000000000000000000' });
-    eq('usdValue parity vector on the client: same numbers', [v.usd, v.unitPrice, v.usdValue, v.spread], want);
+    eq('usdValue parity vector on the client: same value, unit from the reference', [v.usd, v.unitPrice, v.usdValue, v.spread, v.impactBps], ['3', '30000', 3_000_000n, want[3], 9999]);
+  }
+  // Marginal price on the client, a constant-product curve: out(a) = a·P·L / (L + a), P = 1644.57 USDC/WETH,
+  // L = 1000 WETH. Extremes 0, 1 base unit, 1 WETH, 1M WETH and no price.
+  // Mutant that must die: marginal := usdValue / amountIn (the amount's own quote) — 1M WETH.
+  {
+    const L = 1000n * 10n ** 18n;
+    const curve = (a: bigint) => ({ netOut: (a * 1_644_570_000n * L) / ((L + a) * 10n ** 18n) });
+    const mk = () => setup({ usd: table({ [key(WETH, USDC)]: curve }) });
+    await throwsCode('usdValue marginal: amountIn 0 → bad_request, never a price', () => mk().blaze.usdValue({ chain: 'base', token: 'WETH', amountIn: 0n }), 'bad_request');
+    const one = await mk().blaze.usdValue({ chain: 'base', token: 'WETH', amountIn: 1n });
+    eq('usdValue marginal: 1 wei WETH — reference capped at 1 wei, below one base unit → not measured, never 0',
+      [one.usdValue, one.unitPrice, one.marginalUnitPrice, one.marginalUsdValue, one.marginalUsd, one.impactBps, one.reference?.rungs.map((g) => g.amountIn), one.reference?.chosen],
+      [null, 'not measured', 'not measured', null, 'not measured', null, [1n], null]);
+    const n = await mk().blaze.usdValue({ chain: 'base', token: 'WETH', amountIn: 10n ** 18n });
+    // P·1e14·L/(L+1e14)/1e18 = 164456.98… → 164456 at the 1e14 probe; out(1 WETH) = 1642927072
+    eq('usdValue marginal: 1 WETH — marginal from the 1e14 probe, exit value below it, impact 9 bps',
+      [n.usdValue, n.unitPrice, n.marginalUsdValue, n.impactBps, n.reference?.chosen, n.reference?.final],
+      [1_642_927_072n, '1644.56', 1_644_560_000n, 9, 0, true]);
+    const h = await mk().blaze.usdValue({ chain: 'base', token: 'WETH', amountIn: 10n ** 24n });
+    // out(1M WETH) = P·1e24·1e21/(1e24+1e21)/1e18 = 1642927072927 (the depth drains); at the marginal price it is 1644560000000000
+    eq('usdValue marginal: 1M WETH — usdValue stays the exit value, unitPrice and marginalUsd do not fall with size',
+      [h.usdValue, h.unitPrice, h.marginalUsdValue, h.marginalUsd, h.impactBps],
+      [1_642_927_072_927n, '1644.56', 1_644_560_000_000_000n, '1644560000', 9990]);
+    const none = await setup({ usd: table({}) }).blaze.usdValue({ chain: 'base', token: TKN, amountIn: 10n ** 18n });
+    eq('usdValue marginal: a token without a price — every field not measured, null, never 0',
+      [none.usdValue, none.unitPrice, none.marginalUsdValue, none.marginalUsd, none.impactBps, none.reference?.chosen, none.reference?.reason],
+      [null, 'not measured', null, 'not measured', null, null, 'no reference rung measured']);
+    const id = await mk().blaze.usdValue({ chain: 'base', token: 'USDC', amountIn: 10_000_000n });
+    eq('usdValue marginal: the dollar token — price 1, marginal = amount, impact 0, no reference read',
+      [id.unitPrice, id.marginalUsdValue, id.impactBps, id.reference], ['1', 10_000_000n, 0, null]);
   }
   // decimals() of the token fails — mutant: a failed decimals() read as 18
   {
@@ -1517,7 +1587,7 @@ console.log('client · usdValue');
   {
     const { blaze, agg } = setup({ usd: table({ [key(TKN, USDC)]: () => ({ netOut: 2_000_000n }) }) });
     const v = await blaze.usdValue({ chain: 'base', token: TKN, amountIn: 10n ** 18n, blockNumber: 0x500n });
-    eq('usdValue: blockNumber pins the read', [agg().map((c) => c.block), v.blockNumber], [[pin(0x500n)], 0x500n]);
+    eq('usdValue: blockNumber pins both reads', [agg().map((c) => c.block), v.blockNumber], [[pin(0x500n), pin(0x500n)], 0x500n]);
   }
   // A block number names whatever block holds that height now; a block hash names one block.
   // Gen 1 of a height is the block that replaced it in a reorg: X(1) → USDC answers 1 there.

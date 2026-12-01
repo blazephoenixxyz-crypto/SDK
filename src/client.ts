@@ -38,7 +38,7 @@ import {
 import { Memo } from './resilience.js';
 import { RpcRouter, rpcFromEnv, type RpcConfig, type TransportOptions, scrubUrls } from './rpc.js';
 import {
-  ARBSYS, ARBSYS_ABI, ARBSYS_BLOCK_CHAINS, MULTICALL3, MULTICALL3_ABI, USD_SNAPSHOT_TRIES, planUsdVias, usdFromVias, usdNotMeasured,
+  ARBSYS, ARBSYS_ABI, ARBSYS_BLOCK_CHAINS, MULTICALL3, MULTICALL3_ABI, USD_SNAPSHOT_TRIES, planUsdReference, planUsdVias, usdFromVias, usdNotMeasured, usdReferenceSizes,
   type UsdLegReading, type UsdValue, type UsdValueRequest, type UsdViaReading,
 } from './usd.js';
 import type {
@@ -495,7 +495,10 @@ export class BlazePhoenix {
   /** USD value of `amountIn` of `token`, measured on the Quoter only (no oracle, no API):
    *  the minimum over the direct quote to the dollar token, the quote via WETH and via each
    *  token the direct route touches. The dollar token (USDC, USDG on Robinhood Chain) is taken
-   *  as 1 USD. One eth_call (Multicall3), two when the direct route discovers more vias; both
+   *  as 1 USD. The marginal price (unitPrice, marginalUsd, impactBps) is read on a reference ladder
+   *  of small sizes (usdReferenceSizes) that needs the token's decimals, so it rides in a second
+   *  eth_call. One eth_call (Multicall3) for the dollar token itself, else two (one when decimals()
+   *  fails and the direct route touches no other token); both
    *  pinned to the same block HASH (EIP-1898). A reorg that drops that block restarts discovery
    *  on a new block, at most USD_SNAPSHOT_TRIES snapshots; a node that loses the block every time,
    *  or takes no blockHash, gives 'not measured' (no value, no block), never a read by number.
@@ -558,8 +561,11 @@ export class BlazePhoenix {
       }
     };
     let sent = 0;   // every aggregate eth_call sent, a failed one included
-    const read = async (vias: UsdViaReading[], at: BlockHashPin, n: bigint) => {
-      const legs = identity ? [] : vias.flatMap((v) => v.legs);
+    // `sizes`: the reference ladder (marginal price), read in the same aggregate as the vias.
+    // Each rung reads the direct leg and token → WETH; the WETH → dollar leg is the main read's.
+    const read = async (vias: UsdViaReading[], at: BlockHashPin, n: bigint, sizes: bigint[] = []) => {
+      const rungs = identity ? [] : sizes.map((s) => ({ amountIn: s, vias: planUsdReference(token, s, dollar, weth) }));
+      const legs = identity ? [] : [...vias.flatMap((v) => v.legs), ...rungs.flatMap((g) => g.vias.map((v) => v.legs[0]!))];
       sent++;
       const res = await this.aggregate3(ctx, [enc.block, enc.decimals(token), enc.decimals(dollar), ...legs.map(enc.preview)], at);
       let i = 3;
@@ -568,9 +574,14 @@ export class BlazePhoenix {
         path: v.path,
         legs: v.legs.map((l) => { const x = leg(l, res[i]!); if (i++ === 3) route = x.route; return x.reading; }),
       }));
+      const wethLeg = out.find((v) => v.path.length === 3 && v.path[1]!.toLowerCase() === weth.toLowerCase())?.legs[1];
+      const reference = rungs.map((g) => ({
+        amountIn: g.amountIn,
+        vias: g.vias.map((v) => ({ path: v.path, legs: [leg(v.legs[0]!, res[i++]!).reading, ...(v.legs.length === 2 ? [wethLeg ?? { ...v.legs[1]!, error: 'the WETH leg was not read' }] : [])] })),
+      }));
       const dollarDecimals = decimalsOf(res[2]!);
       if (dollarDecimals === null) throw new BlazeError('rpc_error', `usdValue: decimals() of the dollar token ${dollar} failed on your RPC`);
-      return { blockNumber: blockOf(res[0]!, n), tokenDecimals: decimalsOf(res[1]!), dollarDecimals, vias: out, route };
+      return { blockNumber: blockOf(res[0]!, n), tokenDecimals: decimalsOf(res[1]!), dollarDecimals, vias: out, route, reference };
     };
     const first = planUsdVias(token, amountIn, dollar, weth);
     for (let attempt = 0; attempt < USD_SNAPSHOT_TRIES; attempt++) {
@@ -580,14 +591,18 @@ export class BlazePhoenix {
         got = await read(identity ? [] : first, at, n);
         // candidates come from this snapshot only, never from a lost one
         const all = got.route ? planUsdVias(token, amountIn, dollar, weth, got.route) : first;
-        if (!identity && all.length > first.length) got = await read(all, at, n);
+        // the reference sizes need the token's decimals, read in the first aggregate: the ladder
+        // rides in the second one, which reads them again in the same block
+        const sizes = identity || got.tokenDecimals === null ? [] : usdReferenceSizes(got.tokenDecimals, amountIn);
+        if (!identity && (all.length > first.length || sizes.length > 0)) got = await read(all, at, n, sizes);
       } catch (e) {
         if (e instanceof SnapshotGone) continue;
         throw e;
       }
       return usdFromVias({
         chainId: ctx.chainId, version: ctx.dep.version, dollarToken: dollar, dollarDecimals: got.dollarDecimals,
-        token, amountIn, tokenDecimals: got.tokenDecimals, blockNumber: got.blockNumber, blockHash: at.blockHash, blockTimestamp: ts, vias: got.vias, rpcRequests: sent,
+        token, amountIn, tokenDecimals: got.tokenDecimals, blockNumber: got.blockNumber, blockHash: at.blockHash, blockTimestamp: ts, vias: got.vias,
+        ...(got.reference && got.reference.length > 0 ? { reference: got.reference } : {}), rpcRequests: sent,
       });
     }
     // no block hash held through every aggregate: not measured, never a value

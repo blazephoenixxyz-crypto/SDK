@@ -41,6 +41,14 @@ export const USD_MAX_VIAS = 8;
 const ONE_WETH = 10n ** 18n;
 const UINT128_MAX = (1n << 128n) - 1n;
 
+/** The marginal (unit) price ladder, the same numbers as the BlazePhoenix site's on-chain unit
+ *  price: the probe is 1/USD_PROBE_DIVISOR of one whole token, each rung multiplies it by
+ *  USD_LADDER_STEP, and a rung is final when it reads at least USD_LADDER_STEP dollar base units
+ *  (its rounding is then at most 1/USD_LADDER_STEP of the value, the factor one rung adds). */
+export const USD_PROBE_DIVISOR = 10_000n;
+export const USD_LADDER_STEP = 1_000n;
+export const USD_LADDER_RUNGS = 4;
+
 export interface UsdValueRequest {
   chain?: ChainRef;
   /** Address or built-in symbol (ETH, WETH, USDC/USDG, BZPX). */
@@ -113,8 +121,25 @@ export interface UsdValue {
   usdValue: bigint | null;
   /** usdValue in dollar units, or 'not measured' (never "0"). */
   usd: string;
-  /** usdValue per whole token, 18 decimals; 'not measured' without a value or the token's decimals. */
+  /** The marginal price: USD per whole token at the reference size (see `reference`), 18 decimals;
+   *  'not measured' when no reference rung measured or the token's decimals are unknown. The same
+   *  value as marginalUnitPrice. It is no longer usdValue / amountIn, which is the average price
+   *  of this amount's own quote and falls with the size of the amount. */
   unitPrice: string;
+  /** USD per whole token at the reference size, 18 decimals, or 'not measured'. */
+  marginalUnitPrice: string;
+  /** amountIn at the marginal price, in dollar-token base units (rounded down): what the amount
+   *  is worth before its own price impact. null when not measured or below one base unit. */
+  marginalUsdValue: bigint | null;
+  /** marginalUsdValue in dollar units, or 'not measured' (never "0"). */
+  marginalUsd: string;
+  /** Price impact of the amount: 1 − usdValue / (amountIn at the marginal price), in basis points,
+   *  signed, truncated toward zero. Both readings are after the same protocol fee, so the fee
+   *  cancels and is not subtracted. null when either side is not measured. */
+  impactBps: number | null;
+  /** The reference ladder the marginal price was read from; null for the dollar token itself or
+   *  when no reference was read. */
+  reference: UsdReference | null;
   vias: UsdVia[];
   /** Over the measured vias, when there are at least two. No threshold, no verdict. */
   spread: UsdSpread | null;
@@ -137,6 +162,21 @@ export interface UsdLegReading {
   error?: string;
 }
 export interface UsdViaReading { path: Address[]; legs: UsdLegReading[] }
+/** One rung of the reference ladder: the vias read at `amountIn` = the rung size. */
+export interface UsdRungReading { amountIn: bigint; vias: UsdViaReading[] }
+
+/** One rung as measured: its size, the MIN over its measured vias (null: none measured). */
+export interface UsdReferenceRung { amountIn: bigint; usdValue: bigint | null; vias: UsdVia[] }
+export interface UsdReference {
+  rungs: UsdReferenceRung[];
+  /** Index of the rung the marginal price comes from: the first that read at least
+   *  USD_LADDER_STEP dollar base units, else the highest that measured; null when none did. */
+  chosen: number | null;
+  /** true when the chosen rung read at least USD_LADDER_STEP dollar base units. */
+  final: boolean;
+  /** Why there is no marginal price, when there is none. */
+  reason?: string;
+}
 
 /** Everything usdFromVias needs, all of it read in the same block. */
 export interface UsdReadings {
@@ -153,6 +193,9 @@ export interface UsdReadings {
   /** The pinned header's timestamp in seconds; omitted or null when the header carried none. */
   blockTimestamp?: bigint | null;
   vias: UsdViaReading[];
+  /** The reference ladder, read in the same block; its sizes must be usdReferenceSizes(tokenDecimals,
+   *  amountIn) or the marginal price is not measured. */
+  reference?: UsdRungReading[];
   rpcRequests: number;
 }
 
@@ -177,6 +220,32 @@ export function planUsdVias(token: Address, amountIn: bigint, dollar: Address, w
       if (refX > 0n) vias.push(two(x, refX));
     }
   }
+  return vias;
+}
+
+/** The reference sizes for `amountIn` of a token with `tokenDecimals`: 10^dec · STEP^r / PROBE_DIVISOR
+ *  for r = 0..RUNGS−1 (multiplied before dividing), each capped at amountIn, so the reference is
+ *  never larger than the amount itself; sizes that round to 0 are skipped, duplicates after the cap
+ *  dropped. */
+export function usdReferenceSizes(tokenDecimals: number, amountIn: bigint): bigint[] {
+  if (!Number.isInteger(tokenDecimals) || tokenDecimals < 0 || tokenDecimals > 255) return [];
+  const out: bigint[] = [];
+  for (let r = 0; r < USD_LADDER_RUNGS; r++) {
+    const raw = (10n ** BigInt(tokenDecimals) * USD_LADDER_STEP ** BigInt(r)) / USD_PROBE_DIVISOR;
+    if (raw <= 0n) continue;
+    const size = raw < amountIn ? raw : amountIn;
+    if (out.length > 0 && out[out.length - 1] === size) break;
+    out.push(size);
+    if (size === amountIn) break;
+  }
+  return out;
+}
+
+/** The vias one reference rung reads: direct, and via WETH (unless the token is WETH) with the
+ *  WETH → dollar leg of the main read reused (the same 1 WETH reading). */
+export function planUsdReference(token: Address, size: bigint, dollar: Address, weth: Address): UsdViaReading[] {
+  const vias: UsdViaReading[] = [{ path: [token, dollar], legs: [{ tokenIn: token, tokenOut: dollar, amountIn: size }] }];
+  if (!same(token, weth)) vias.push({ path: [token, weth, dollar], legs: [{ tokenIn: token, tokenOut: weth, amountIn: size }, { tokenIn: weth, tokenOut: dollar, amountIn: ONE_WETH }] });
   return vias;
 }
 
@@ -217,8 +286,33 @@ export function usdNotMeasured(r: { chainId: number; version: string; dollarToke
   return {
     chainId: r.chainId, version: r.version, label: `USD (via ${symbol})`, dollarToken: r.dollarToken, dollarDecimals: null,
     token: r.token, amountIn: r.amountIn, tokenDecimals: null, blockNumber: null, blockHash: null, blockTimestamp: null, usdValue: null, usd: 'not measured',
-    unitPrice: 'not measured', vias: [], spread: null, rpc: { requests: r.rpcRequests }, basis: basisOf(symbol),
+    unitPrice: 'not measured', marginalUnitPrice: 'not measured', marginalUsdValue: null, marginalUsd: 'not measured', impactBps: null, reference: null,
+    vias: [], spread: null, rpc: { requests: r.rpcRequests }, basis: basisOf(symbol),
   };
+}
+
+const minOf = (xs: bigint[]) => (xs.length === 0 ? null : xs.reduce((a, b) => (b < a ? b : a)));
+
+/** The reference ladder from its readings (pure): each rung is the MIN over its measured vias; the
+ *  chosen rung is the first that read at least USD_LADDER_STEP, else the highest that measured. */
+function referenceOf(r: UsdReadings): UsdReference {
+  const rungs: UsdReferenceRung[] = (r.reference ?? []).map((g) => {
+    const vias = g.vias.map(measure);
+    return { amountIn: g.amountIn, usdValue: minOf(vias.filter((v) => v.usd !== undefined).map((v) => v.usd!)), vias };
+  });
+  const no = (reason: string): UsdReference => ({ rungs, chosen: null, final: false, reason });
+  if (r.tokenDecimals === null) return no("the token's decimals() failed: no reference size");
+  const want = usdReferenceSizes(r.tokenDecimals, r.amountIn);
+  if (want.length === 0) return no('no reference size for these decimals');
+  if (rungs.length !== want.length || rungs.some((g, i) => g.amountIn !== want[i]))
+    return no('the reference readings are not the reference sizes for these decimals');
+  // every leg that is read at the rung size must be at the rung size
+  for (const g of r.reference!) for (const v of g.vias) if (v.legs.length < 1 || v.legs[0]!.amountIn !== g.amountIn || !same(v.legs[0]!.tokenIn, r.token))
+    return no('a reference via is not read at its rung size');
+  const fin = rungs.findIndex((g) => g.usdValue !== null && g.usdValue >= USD_LADDER_STEP);
+  if (fin >= 0) return { rungs, chosen: fin, final: true };
+  for (let i = rungs.length - 1; i >= 0; i--) if (rungs[i]!.usdValue !== null) return { rungs, chosen: i, final: false };
+  return no('no reference rung measured');
 }
 
 export function usdFromVias(r: UsdReadings): UsdValue {
@@ -233,9 +327,21 @@ export function usdFromVias(r: UsdReadings): UsdValue {
   const spread = usdValue !== null && max !== null && got.length >= 2
     ? { min: usdValue, max, diff: max - usdValue, bps: Number(((max - usdValue) * 10_000n) / max) }
     : null;
-  const unit = usdValue === null || r.tokenDecimals === null
-    ? 'not measured'
-    : formatUnits((usdValue * 10n ** BigInt(r.tokenDecimals + 18)) / (r.amountIn * 10n ** BigInt(r.dollarDecimals)), 18);
+  // The marginal price: the reference rung's value per whole token (identity: 1).
+  const reference = identity ? null : referenceOf(r);
+  const ref = identity
+    ? { size: r.amountIn, usd: r.amountIn }
+    : reference!.chosen === null ? null : { size: reference!.rungs[reference!.chosen]!.amountIn, usd: reference!.rungs[reference!.chosen]!.usdValue! };
+  const priceE18 = ref === null || r.tokenDecimals === null
+    ? 0n
+    : (ref.usd * 10n ** BigInt(r.tokenDecimals + 18)) / (ref.size * 10n ** BigInt(r.dollarDecimals));
+  const unit = priceE18 === 0n ? 'not measured' : formatUnits(priceE18, 18);
+  const mv = ref === null ? null : (r.amountIn * ref.usd) / ref.size;
+  const marginalUsdValue = mv === null || mv === 0n ? null : mv;
+  // impact = 1 − usdValue / (amountIn · ref.usd / ref.size), exact (no intermediate rounding)
+  const impactBps = ref === null || usdValue === null
+    ? null
+    : Number(((r.amountIn * ref.usd - usdValue * ref.size) * 10_000n) / (r.amountIn * ref.usd));
   const symbol = symbolOf(r.chainId);
   return {
     chainId: r.chainId,
@@ -252,6 +358,11 @@ export function usdFromVias(r: UsdReadings): UsdValue {
     usdValue,
     usd: usdValue === null ? 'not measured' : formatUnits(usdValue, r.dollarDecimals),
     unitPrice: unit,
+    marginalUnitPrice: unit,
+    marginalUsdValue,
+    marginalUsd: marginalUsdValue === null ? 'not measured' : formatUnits(marginalUsdValue, r.dollarDecimals),
+    impactBps,
+    reference,
     vias,
     spread,
     rpc: { requests: r.rpcRequests },
