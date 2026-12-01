@@ -49,7 +49,13 @@ export const USER_AGENT = 'BlazePhoenix/1.9.0 (sdk)';
 export type ThirdPartyFetch = (
   url: string,
   init: { signal: AbortSignal; headers?: Record<string, string>; redirect: 'error'; referrerPolicy?: 'no-referrer' },
-) => Promise<{ status: number; redirected?: boolean; text(): Promise<string> }>;
+) => Promise<{
+  status: number;
+  redirected?: boolean;
+  text(): Promise<string>;
+  /** When present (a native fetch), the body is read in chunks and dropped past the cap. */
+  body?: { getReader(): { read(): Promise<{ done: boolean; value?: Uint8Array }>; cancel(): Promise<void> } } | null;
+}>;
 
 export interface ThirdPartyOptions {
   chainId: number;
@@ -145,7 +151,22 @@ async function getJson(url: string, o: ThirdPartyOptions): Promise<unknown> {
           controller.abort();
           return null;
         }
-        return res.text();
+        // A native body is read in chunks and dropped once past the cap, before it is all buffered;
+        // a transport with only text() is read whole and checked below.
+        const reader = res.body?.getReader();
+        if (!reader) return res.text();
+        const dec = new TextDecoder();
+        let text = '';
+        for (;;) {
+          const { done, value } = await reader.read();
+          text += dec.decode(value, { stream: !done });
+          if (done) return text;
+          if (text.length > MAX_BODY_CHARS) {
+            reader.cancel().catch(() => {});
+            controller.abort();
+            return null;
+          }
+        }
       })(),
       deadline,
     ]);

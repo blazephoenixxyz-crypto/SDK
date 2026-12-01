@@ -2591,6 +2591,7 @@ console.log('crossChain · crossChainPrice / crossChainAverage (RPC)');
 //   m26 thirdPartySignals snapshots with { ...o } (drops getters)     -> 'tp signals: an inherited fetch getter is used' goes red
 //   m27 navGapBps without the 2^16 scaling on overflow                -> 'tp navGapBps finite gap with an overflowing product' goes red
 //   m28 the browser init drops referrerPolicy: 'no-referrer'          -> 'tp user-agent browser' goes red
+//   m29 getJson reads a native body with text() (no chunked cap)      -> 'tp a streamed body past the cap is cancelled early' goes red
 // Not tested: a runtime without `process` (a browser without document stub); the `document` stub
 // stands in for the browser.
 console.log('thirdParty');
@@ -2746,6 +2747,24 @@ console.log('thirdParty');
     const capNav = await tp.stockGuardNav({ chainId: 8453, address: '0xb200000000000000000000C2e324d24d7eEcd1fb', fetch: atCap });
     const capIss = await tp.proofOfStockIssuer({ chainId: 8453, address: '0xb200000000000000000000C2e324d24d7eEcd1fb', fetch: atCap });
     eq('tp the same valid answers at exactly 2,000,000 chars are read', [capNav.status, capIss.status], ['ok', 'listed']);
+    // A native body is dropped once past the cap, not buffered whole: an endless stream is cancelled
+    // after a few chunks. The same answer at the cap, streamed in odd-sized chunks, is read.
+    {
+      let pulls = 0, cancelled = false;
+      const endless = new ReadableStream<Uint8Array>({
+        pull(c) { pulls++; c.enqueue(new TextEncoder().encode(' '.repeat(600_000))); },
+        cancel() { cancelled = true; },
+      });
+      const t0 = Date.now();
+      const big = await tp.stockGuardNav({ chainId: 8453, address: '0xb200000000000000000000C2e324d24d7eEcd1fb', timeoutMs: 1000, fetch: async () => new Response(endless) });
+      eq('tp a streamed body past the cap is cancelled early', [big.status, cancelled, pulls <= 6, Date.now() - t0 < 900], ['unavailable', true, true, true]);
+      const bytes = new TextEncoder().encode(validFor(tp.STOCKGUARD_BOARD_URL).padEnd(2_000_000));
+      const chunked = new ReadableStream<Uint8Array>({
+        start(c) { for (let i = 0; i < bytes.length; i += 65_537) c.enqueue(bytes.subarray(i, i + 65_537)); c.close(); },
+      });
+      const atCapStream = await tp.stockGuardNav({ chainId: 8453, address: '0xb200000000000000000000C2e324d24d7eEcd1fb', fetch: async () => new Response(chunked) });
+      eq('tp a streamed answer at the cap is read', atCapStream.status, 'ok');
+    }
     // Rows with hostile values: a NaN/string NAV is no_nav; a bad generatedAt only drops checkedAt.
     const hostile = { ...board, generatedAt: 1e300, rows: [{ address: '0xb200000000000000000000C2e324d24d7eEcd1fb', symbol: 'AAPLc', navUsd: 'NaN' }, 7, null] };
     const h = await tp.stockGuardNav({ chainId: 8453, address: '0xb200000000000000000000C2e324d24d7eEcd1fb', fetch: async () => ({ status: 200, text: async () => JSON.stringify(hostile) }) });
