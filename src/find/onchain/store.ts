@@ -16,6 +16,10 @@ export interface CursorOp {
   hash: Hex | null;
   /** More events than the small-source limit: only the recent window belongs to layer 1. */
   large: boolean;
+  /** The target (block and hash) of the run whose walk wrote this range: its logs were read by number and stand only
+   *  while that block keeps that hash. Present until checked (after the scan, or by the next run); absent in a record
+   *  written before it was stored, which follows the older rules. Never `undefined` when absent: the key is left out. */
+  anchor?: { block: number; hash: Hex };
 }
 export interface VenueOp { o: 'v'; source: Address; kind: number; venue: Hex; t0: Address; t1: Address; block: number }
 /** A log the source emitted that could not be decoded: counted, never guessed. */
@@ -41,6 +45,12 @@ export interface RunOp {
   counters: Record<string, number | null>;
   /** Hub reads that did not answer (absent is not zero). */
   failed: string[];
+  /** The confirmations the run was configured with (the fallback below the head when the node has no
+   *  'finalized' block). Absent in a record written before it was stored: not known, never 0. */
+  confirmations?: number;
+  /** Sources (lower case) scanned anew from block 0 because their logs did not match the previous run's counter,
+   *  and not cleared since: a source here is not scanned anew a second time, whatever it counts. Absent: none. */
+  rescanned?: string[];
 }
 /** A Hub `Factory_` log: a factory admitted (or refreshed in place) with its kind; the last one wins. */
 export interface FactoryOp { o: 'f'; source: Address; factory: Address; kind: number; mode: number; block: number; logIndex: number }
@@ -55,13 +65,21 @@ export interface IndexStore {
   append(chainId: number, ops: readonly IndexOp[]): Promise<void>;
 }
 
+/** Append `items` one by one: `push(...items)` passes every item as an argument, and a chunk of a few
+ *  hundred thousand operations overflows the call stack (a RangeError), whatever the store holds. */
+export function pushAll<T>(into: T[], items: readonly T[]): void {
+  for (const x of items) into.push(x);
+}
+
 /** In memory: the default (browser and Node), shared by every call in this module instance. */
 export class MemoryStore implements IndexStore {
   private readonly ops = new Map<number, IndexOp[]>();
   async load(chainId: number) { return [...(this.ops.get(chainId) ?? [])]; }
   async append(chainId: number, ops: readonly IndexOp[]) {
+    // Clone the whole chunk first: a clone that throws leaves nothing of it in the store.
+    const cloned = ops.map((o) => structuredClone(o));
     const l = this.ops.get(chainId) ?? [];
-    l.push(...ops.map((o) => structuredClone(o)));
+    pushAll(l, cloned);
     this.ops.set(chainId, l);
   }
 }
@@ -70,7 +88,9 @@ export const defaultStore: IndexStore = new MemoryStore();
 
 /** Node only: `<dir>/<chainId>.jsonl`, one append per line (a JSON array of its operations; a line
  *  holding one operation object is read too). node:fs is imported on first use, so a browser bundle
- *  never needs it. A torn last line (a crash mid-write) is ignored on load: its chunk is all or nothing.
+ *  never needs it. A torn last line (a crash mid-write, no newline) is ignored on load and cut off by the
+ *  next append: its chunk is all or nothing. A line that is not the last and does not parse is a committed
+ *  chunk that was damaged: load refuses it, because the cursors after it would claim what it held.
  *  One writer per directory and chain: runs in one process wait for each other whichever FileStore
  *  instance (with the same `dir` string) they use; two processes on one directory are not serialized. */
 export class FileStore implements IndexStore {
@@ -81,11 +101,15 @@ export class FileStore implements IndexStore {
     let text: string;
     try { text = await fs.readFile(this.path(chainId), 'utf8'); } catch (e) { if ((e as { code?: string }).code === 'ENOENT') return []; throw e; }
     const out: IndexOp[] = [];
-    for (const line of text.split('\n')) {
-      if (!line) continue;
+    const lines = text.split('\n');
+    for (let i = 0; i < lines.length; i++) {
+      if (!lines[i]) continue;
       let v: IndexOp | IndexOp[];
-      try { v = JSON.parse(line) as IndexOp | IndexOp[]; } catch { continue; /* torn line */ }
-      if (Array.isArray(v)) out.push(...v); else out.push(v);
+      try { v = JSON.parse(lines[i]) as IndexOp | IndexOp[]; } catch {
+        if (i === lines.length - 1) continue; // the torn tail: no newline after it
+        throw new Error(`${this.path(chainId)}: line ${i + 1} is not valid JSON: a committed chunk is damaged, so the index cannot be trusted (restore the file or delete it to index again)`);
+      }
+      if (Array.isArray(v)) pushAll(out, v); else out.push(v);
     }
     return out;
   }
@@ -93,12 +117,20 @@ export class FileStore implements IndexStore {
     if (ops.length === 0) return;
     const fs = await import('node:fs/promises');
     await fs.mkdir(this.dir, { recursive: true });
-    // A torn last line has no newline: start on a fresh line, or the first op would join it and be lost.
+    // A torn last line has no newline: cut it off (it never committed), or the first op would join it and be lost.
+    // A last line that parses was written whole, only its newline is missing: it is kept.
     const p = this.path(chainId);
     const torn = await fs.open(p, 'r').then(async (h) => {
       try { const { size } = await h.stat(); if (size === 0) return false; const b = new Uint8Array(1); await h.read(b, 0, 1, size - 1); return b[0] !== 0x0a; } finally { await h.close(); }
     }, (e: { code?: string }) => { if (e.code === 'ENOENT') return false; throw e; });
-    await fs.appendFile(p, (torn ? '\n' : '') + JSON.stringify(ops) + '\n', 'utf8');
+    if (torn) {
+      const buf = await fs.readFile(p);
+      const cut = buf.lastIndexOf(0x0a) + 1;
+      let whole = true;
+      try { JSON.parse(buf.subarray(cut).toString('utf8')); } catch { whole = false; }
+      if (whole) await fs.appendFile(p, '\n', 'utf8'); else await fs.truncate(p, cut);
+    }
+    await fs.appendFile(p, JSON.stringify(ops) + '\n', 'utf8');
   }
 }
 

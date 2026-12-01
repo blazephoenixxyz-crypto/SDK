@@ -109,7 +109,10 @@ export async function resilientFetch(
     } finally {
       clearTimeout(timer);
     }
-    await sleep(retryDelayMs(res, attempt, backoffMs));
+    const delay = retryDelayMs(res, attempt, backoffMs);
+    // A retried answer is discarded: its body is cancelled so the connection is released.
+    res?.body?.cancel().catch(() => {});
+    await sleep(delay);
   }
   /* istanbul ignore next -- loop always returns or throws */
   throw lastErr instanceof Error ? lastErr : new Error('request failed');

@@ -278,26 +278,78 @@ test('[vector] the rpc adapter forwards the probe block hash to client.usdValue'
   assert.deepEqual(reqs.map((q) => q.blockHash), [undefined, hashOf(1), hashOf(1)]);
 });
 
+/** Runs `fn` with globalThis.setTimeout/clearTimeout replaced by a fake that holds only the 10_000 ms timers
+ *  (the sources' deadlines) and delegates every other delay to the real ones; `fire()` runs the held ones.
+ *  Restored in finally. Not t.mock.timers: that needs Node 20 and the package supports 18. */
+async function withDeadlineTimers<T>(fn: (held: Map<object, () => void>, fire: () => void) => Promise<T>): Promise<T> {
+  const realSet = globalThis.setTimeout, realClear = globalThis.clearTimeout;
+  const held = new Map<object, () => void>();
+  globalThis.setTimeout = ((cb: (...a: unknown[]) => void, ms?: number, ...args: unknown[]) => {
+    if (ms !== 10_000) return realSet(cb, ms, ...args);
+    const h = {};
+    held.set(h, () => cb(...args));
+    return h as unknown as ReturnType<typeof setTimeout>;
+  }) as typeof setTimeout;
+  globalThis.clearTimeout = ((h: unknown) => { if (!held.delete(h as object)) realClear(h as Parameters<typeof clearTimeout>[0]); }) as typeof clearTimeout;
+  try {
+    return await fn(held, () => { const due = [...held.values()]; held.clear(); for (const f of due) f(); });
+  } finally {
+    globalThis.setTimeout = realSet;
+    globalThis.clearTimeout = realClear;
+  }
+}
+
+/** A Response whose body never ends; `onCancel` runs when the reader cancels it (a real socket is then released). */
+const stalledBody = (onCancel: () => void) => new Response(new ReadableStream({
+  cancel() { onCancel(); },
+}), { status: 200, headers: { 'content-type': 'application/json' } });
+
 // Mutant: getJson returns res.json() without the deadline -> the stalled body never settles (red at
 // the bounded wait below). Mutant: the body timeout escapes the source's catch -> findToken rejects.
-test('[vector] an index that sends headers then stalls its body fails by name; the other still proposes', async (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
+// Mutant: resilience.ts readJson without `reader.cancel()` in the deadline callback -> the stalled body is never
+// cancelled (red at `cancelled`): the socket would keep reading.
+test('[vector] an index that sends headers then stalls its body fails by name and its read is cancelled; the other still proposes', async () => {
   const a = addr(0xe006);
-  const stalled = new Response(new ReadableStream({ start() {} }), { status: 200, headers: { 'content-type': 'application/json' } });
+  let cancelled = 0;
   const cg = fakeFetch({ cg: { coins: [{ id: 'pepe', symbol: 'pepe', name: 'Pepe' }], details: { pepe: { platforms: { base: a } } } } });
-  const fetchFn = (async (input: any, init?: any) => (String(input).startsWith('https://api.dexscreener.com/') ? stalled : cg(input, init))) as typeof fetch;
-  let done: Awaited<ReturnType<typeof findToken>> | undefined;
-  let failed: unknown;
-  findToken({ sources: 'centralized', query: 'PEPE', chainId: 8453, reader: fakeReader({ [lower(a)]: tok('PEPE', linear1(0xe106)) }).reader, fetch: fetchFn }).then((x) => { done = x; }, (e) => { failed = e; });
-  for (let i = 0; i < 50 && done === undefined && failed === undefined; i++) {
-    await new Promise((res) => setImmediate(res));
-    t.mock.timers.tick(10_000);
-  }
-  assert.equal(failed, undefined);
-  assert.ok(done, 'findToken settled');
-  assert.deepEqual(done.sources[1], { name: 'dexscreener', ok: false, error: 'body not read within 10000 ms' });
-  assert.deepEqual(done.sources[0], { name: 'coingecko', ok: true });
-  assert.equal(done.candidates.length, 1);
+  const fetchFn = (async (input: any, init?: any) => {
+    if (!String(input).startsWith('https://api.dexscreener.com/')) return cg(input, init);
+    return stalledBody(() => { cancelled++; });
+  }) as typeof fetch;
+  await withDeadlineTimers(async (held, fire) => {
+    let done: Awaited<ReturnType<typeof findToken>> | undefined;
+    let failed: unknown;
+    findToken({ sources: 'centralized', query: 'PEPE', chainId: 8453, reader: fakeReader({ [lower(a)]: tok('PEPE', linear1(0xe106)) }).reader, fetch: fetchFn }).then((x) => { done = x; }, (e) => { failed = e; });
+    for (let i = 0; i < 50 && done === undefined && failed === undefined; i++) {
+      await new Promise((res) => setImmediate(res));
+      if (held.size > 0) { assert.equal(cancelled, 0, 'not cancelled before the deadline'); fire(); }
+    }
+    assert.equal(failed, undefined);
+    assert.ok(done, 'findToken settled');
+    assert.deepEqual(done.sources[1], { name: 'dexscreener', ok: false, error: 'body not read within 10000 ms' });
+    assert.deepEqual(done.sources[0], { name: 'coingecko', ok: true });
+    assert.equal(done.candidates.length, 1);
+    assert.equal(cancelled, 1, 'the deadline cancelled the body read');
+  });
+});
+
+// Mutant: resilience.ts resilientFetch passes no `signal: ctrl.signal` to fetchFn (the header timeout aborts nothing) -> a request
+// that never answers is not aborted by its header timeout and the source never settles (red at the bounded wait).
+test('[vector] an index that never sends headers is aborted by the header timeout', async () => {
+  const hang = (async (_input: any, init?: any) => new Promise<Response>((_res, rej) => {
+    init?.signal?.addEventListener('abort', () => rej(new Error('request aborted')));
+  })) as typeof fetch;
+  await withDeadlineTimers(async (held, fire) => {
+    let done: Awaited<ReturnType<typeof findToken>> | undefined;
+    findToken({ sources: 'centralized', query: 'PEPE', chainId: 8453, reader: fakeReader({}).reader, fetch: hang }).then((x) => { done = x; });
+    const until = Date.now() + 4000;
+    while (done === undefined && Date.now() < until) {
+      await new Promise((res) => setImmediate(res));
+      if (held.size > 0) fire();
+    }
+    assert.ok(done, 'findToken settled');
+    assert.deepEqual(done.sources.map((x) => [x.name, x.ok, x.error]), [['coingecko', false, 'request aborted'], ['dexscreener', false, 'request aborted']]);
+  });
 });
 
 // One whole token worth 1e-8 USD quotes 0 USDC units; 1000 whole tokens quote 10.
@@ -342,4 +394,65 @@ test('[vector] symbol not read on any candidate: the ticker count is NOT_MEASURE
     fetch: fakeFetch({ cg: { coins: [], details: {} }, dex: { pairs: [...pairs, dexPair(c, 'PEPE'), dexPair(d, 'PEPE')] } }),
   });
   assert.ok(mixed.warnings.includes('At least 1 tokens use this ticker (the symbol of 1 more candidates was not read); impostors copy tickers; do your own research.'), mixed.warnings[1]);
+});
+
+// ---- Review round 3 (CodeRabbit, 2026-12-01) ----
+
+// Mutant: validSizes with `sizes.every(...)` (skips holes) -> a sparse ladder passes and each candidate fails at BigInt(undefined).
+test('[range] a sparse size ladder is refused as bad_request before any candidate is read', async () => {
+  const a = addr(0xe0a1);
+  const fr = fakeReader({ [lower(a)]: tok('PEPE', linear1(0xe1a1)) });
+  let reads = 0;
+  const reader = new Proxy(fr.reader, { get: (t, k, r) => { const v = Reflect.get(t, k, r); return typeof v === 'function' ? (...args: unknown[]) => { reads++; return v.apply(t, args); } : v; } });
+  const fetch = fakeFetch({ cg: { coins: [], details: {} }, dex: { pairs: [dexPair(a, 'PEPE')] } });
+  // eslint-disable-next-line no-sparse-arrays
+  for (const sizes of [new Array<number>(1), [10, , 1000] as number[]]) {
+    await assert.rejects(findToken({ sources: 'centralized', query: 'PEPE', chainId: 8453, sizes, reader, fetch }), (e: any) => e?.code === 'bad_request' && /sizes/.test(e.message));
+  }
+  assert.equal(reads, 0, 'no read started');
+});
+
+// Mutant: dyor(sameTicker, unread) without the uninspected count -> "1 tokens use this ticker" while a second PEPE address was never read.
+test('[vector] the ticker count speaks of the candidates inspected: an address left out by maxCandidates is not counted as checked', async () => {
+  const a = addr(0xe0b1), b = addr(0xe0b2);
+  const r = await findToken({
+    sources: 'centralized', query: 'PEPE', chainId: 8453, maxCandidates: 1,
+    reader: fakeReader({ [lower(a)]: tok('PEPE', linear1(0xe1b1)), [lower(b)]: tok('PEPE', linear1(0xe1b2)) }).reader,
+    fetch: fakeFetch({ cg: { coins: [], details: {} }, dex: { pairs: [dexPair(a, 'PEPE'), dexPair(b, 'PEPE')] } }),
+  });
+  assert.equal(r.candidates.length, 1);
+  assert.equal(r.omitted, 1);
+  assert.ok(!r.warnings.includes(WARNINGS.dyor(1)), 'no bare "1 tokens use this ticker"');
+  assert.ok(r.warnings.includes('At least 1 tokens use this ticker among the candidates inspected (1 proposed addresses were not inspected); impostors copy tickers; do your own research.'), r.warnings[1]);
+});
+
+/** A Response with `status` whose body never ends; `onCancel` runs when it is cancelled. */
+const stalledStatus = (status: number, onCancel: () => void) => new Response(new ReadableStream({
+  cancel() { onCancel(); },
+}), { status, headers: { 'content-type': 'application/json' } });
+
+// Mutant: resilience.ts resilientFetch without `res?.body?.cancel()` before a retry -> the 503 it retried keeps its stalled body (red at the 503 count).
+// Mutant: resilience.ts readJson without `res.body?.cancel()` on a non-2xx -> a final 404 leaves its body open (red at the 404 count).
+test('[vector] a response the lookup discards (a retried 503, a final 404) has its body cancelled; the error text is unchanged', async () => {
+  const a = addr(0xe0c1);
+  const cg = fakeFetch({ cg: { coins: [], details: {} } });
+  let calls = 0, cancelled503 = 0;
+  const retried = (async (input: any, init?: any) => {
+    if (!String(input).startsWith('https://api.dexscreener.com/')) return cg(input, init);
+    calls++;
+    if (calls === 1) return stalledStatus(503, () => { cancelled503++; });
+    return new Response(JSON.stringify({ pairs: [dexPair(a, 'PEPE')] }), { status: 200, headers: { 'content-type': 'application/json' } });
+  }) as typeof fetch;
+  const r = await findToken({ sources: 'centralized', query: 'PEPE', chainId: 8453, reader: fakeReader({ [lower(a)]: tok('PEPE', linear1(0xe1c1)) }).reader, fetch: retried });
+  assert.equal(calls, 2, 'the 503 was retried once');
+  assert.equal(cancelled503, 1, 'the retried 503 body is cancelled');
+  assert.deepEqual(r.sources[1], { name: 'dexscreener', ok: true });
+  let cancelled404 = 0;
+  const notFound = (async (input: any, init?: any) => {
+    if (!String(input).startsWith('https://api.dexscreener.com/')) return cg(input, init);
+    return stalledStatus(404, () => { cancelled404++; });
+  }) as typeof fetch;
+  const r2 = await findToken({ sources: 'centralized', query: 'PEPE', chainId: 8453, reader: fakeReader({}).reader, fetch: notFound });
+  assert.deepEqual(r2.sources[1], { name: 'dexscreener', ok: false, error: 'HTTP 404' });
+  assert.equal(cancelled404, 1, 'the final 404 body is cancelled');
 });

@@ -9,8 +9,8 @@ import { skeleton } from '../../text.js';
 import { COUNTER_REQUIRED, COUNTERS, CREATION_EVENTS, HUB_CALLS } from './kinds.js';
 import { chainRpc, getBlock, Meter, MeterStop, resolveTarget, toHex, why, type ChainRpc, type StopReason, type Target } from './rpc.js';
 import { getLogs, HUB_KIND, cursorOp, opsOf, walk, type Source, type WalkResult } from './scan.js';
-import { defaultStore, FileStore, materialize, type Cursor, type IndexOp, type IndexState, type IndexStore, type RunOp } from './store.js';
-import { callMany, MULTICALL3, readTexts, transportFailed, wordAddress, wordNumber, type Call } from './symbols.js';
+import { defaultStore, FileStore, materialize, pushAll, type Cursor, type IndexOp, type IndexState, type IndexStore, type RunOp } from './store.js';
+import { callMany, MULTICALL3, PartialStop, readTexts, transportFailed, wordAddress, wordNumber, type Call, type TokenText } from './symbols.js';
 
 /** A source with more creation events than this is large: layer 1 covers only its recent window. */
 export const SMALL_SOURCE_MAX = 250_000;
@@ -60,7 +60,9 @@ export interface Discovery {
   mode: 'onchain';
   asOfBlock: number | null;
   complete: boolean;
-  target: Omit<Target, 'timestamp'> | null;
+  /** `confirmationsKnown` is false where the stored snapshot predates the record of the configured count:
+   *  `confirmations` then reads 0 and means unknown, not zero. */
+  target: (Omit<Target, 'timestamp'> & { confirmationsKnown?: boolean }) | null;
   coverage: Coverage[];
   /** admitted: factoryCount() at the target; seen: distinct factories in Factory_ logs. */
   factories: { admitted: number | null; seen: number; match: boolean };
@@ -159,7 +161,7 @@ interface Ctx {
 
 function append(c: Ctx, ops: IndexOp[]): Promise<void> {
   if (ops.length === 0) return c.q;
-  c.q = c.q.then(() => c.store.append(c.chainId, ops)).then(() => { c.all.push(...ops); });
+  c.q = c.q.then(() => c.store.append(c.chainId, ops)).then(() => { pushAll(c.all, ops); });
   return c.q;
 }
 
@@ -171,6 +173,8 @@ function note(c: Ctx, what: string, r: WalkResult) {
 
 // Every worker settles before the first failure is thrown: a worker still running would append after run released the lock.
 async function inParallel<T>(items: readonly T[], n: number, f: (x: T) => Promise<void>) {
+  // NaN would make zero workers (Math.max(1, NaN) is NaN) and scan nothing: the default is used, as a NaN span is.
+  if (Number.isNaN(n)) n = CONCURRENCY;
   let i = 0;
   const r = await Promise.allSettled(Array.from({ length: Math.max(1, Math.min(n, items.length)) }, async () => { while (i < items.length) await f(items[i++]); }));
   const failed = r.find((x): x is PromiseRejectedResult => x.status === 'rejected');
@@ -207,15 +211,39 @@ async function body(c: Ctx, hub: Address, t: Target, layer2: boolean) {
   const st0 = materialize(c.all);
   const tips = new Map<number, Hex | null>();
   for (const cur of st0.cursors.values()) if (cur.hash !== null && cur.from <= cur.to && !tips.has(cur.to)) tips.set(cur.to, null);
+  // An anchor's block is asked with the tips: a tip at its own anchor costs no request of its own.
+  for (const cur of st0.cursors.values()) if (cur.anchor && cur.from <= cur.to && !tips.has(cur.anchor.block)) tips.set(cur.anchor.block, null);
   for (const n of tips.keys()) tips.set(n, (await getBlock(c.m, c.rpc, n))?.hash ?? null);
   // Below the rolled-back tip the chain is taken as final, so its hash is stored and checked next
   // time (without it, a run stopped right after a rollback would roll back again on every retry).
   const fix: IndexOp[] = [];
   const kept = new Map<number, Hex | null>();
+  // A tip below the last run's target that has no hash was written by that run, which stopped before it could
+  // check its target: if that target's block still has the hash the run stored, the logs below it were read on
+  // a chain that is still there, and the walk goes on from the tip (a rollback of REORG_DEPTH that a stopped run
+  // of 64 blocks or fewer could never get past). A tip AT the target without a hash is an invalidated one.
+  // That rule is for cursors stored without an anchor: an anchored cursor stands while its anchor's block keeps its
+  // hash, wherever the run that wrote it stopped (before its RunOp, or before its post-scan check).
+  const prev = st0.run;
+  let prevHolds: boolean | undefined;
+  const anchoredByRun = async (cur: Cursor): Promise<boolean> => {
+    if (cur.hash !== null || !prev || cur.to >= prev.target) return false;
+    prevHolds ??= lc((await getBlock(c.m, c.rpc, prev.target))?.hash ?? '') === lc(prev.hash);
+    return prevHolds;
+  };
   let textsAfter = Infinity;
   for (const cur of st0.cursors.values()) {
     if (cur.from > cur.to) continue;
-    if (cur.hash !== null && tips.get(cur.to) === lc(cur.hash)) continue;
+    if (cur.anchor) {
+      if (tips.get(cur.anchor.block) === lc(cur.anchor.hash)) {
+        // Checked: at its anchor's block the tip carries the hash and the anchor goes; below it, the walk goes on from the tip.
+        if (cur.to === cur.anchor.block) fix.push(cursorOp({ address: cur.source, kind: cur.kind }, cur.from, cur.to, cur.anchor.hash, cur.large));
+        continue;
+      }
+    } else {
+      if (cur.hash !== null && tips.get(cur.to) === lc(cur.hash)) continue;
+      if (await anchoredByRun(cur)) continue;
+    }
     const keep = cur.to - REORG_DEPTH;
     textsAfter = Math.min(textsAfter, keep);
     fix.push({ o: 'd', source: cur.source, after: keep });
@@ -240,7 +268,7 @@ async function body(c: Ctx, hub: Address, t: Target, layer2: boolean) {
   // 4. What the Hub and each factory say at the target.
   let st = materialize(c.all);
   const factories = [...st.factories.values()];
-  const runOp: RunOp = { o: 'r', hub, head: t.head, target: t.target, hash: t.hash, by: t.by, factoryCount: null, v4PoolManager: null, bridges: null, counters: {}, failed: [] };
+  const runOp: RunOp = { o: 'r', hub, head: t.head, target: t.target, hash: t.hash, by: t.by, confirmations: t.confirmations, factoryCount: null, v4PoolManager: null, bridges: null, counters: {}, failed: [] };
   if (multicall) {
     const counted = factories.filter((f) => COUNTERS[f.kind]?.length);
     const calls: Call[] = [
@@ -267,20 +295,44 @@ async function body(c: Ctx, hub: Address, t: Target, layer2: boolean) {
   } else {
     runOp.failed.push('factoryCount: no Multicall3', 'v4PoolManager: no Multicall3', 'bridgeCount: no Multicall3');
   }
-  await append(c, [runOp]);
-
   // 5. The sources: factories of a scanned kind, and the V4 PoolManager.
   const sources: Source[] = [];
   const seen = new Set<string>();
   for (const f of factories) if (SCANNED_KINDS.has(f.kind) && !seen.has(lc(f.factory))) { seen.add(lc(f.factory)); sources.push({ address: f.factory, kind: f.kind }); }
   if (runOp.v4PoolManager && !isZero(runOp.v4PoolManager) && !seen.has(lc(runOp.v4PoolManager))) sources.push({ address: runOp.v4PoolManager, kind: 4 });
   // A source re-listed under another kind: what the old kind's filter found goes, and it is scanned anew from the target.
-  const relisted = sources.filter((s) => { const k = st.cursors.get(lc(s.address)); return !!k && k.kind !== s.kind; });
-  await append(c, relisted.flatMap((s): IndexOp[] => [{ o: 'd', source: s.address, after: -1 }, cursorOp(s, t.target + 1, t.target, t.hash, false)]));
+  // Every registration is compared, not only the scanned kinds: a factory re-listed under a kind with no creation
+  // event (Algebra, 6) leaves the sources, but the venues its old kind found must go all the same.
+  const registered: Source[] = [...sources, ...factories.filter((f) => !SCANNED_KINDS.has(f.kind)).map((f): Source => ({ address: f.factory, kind: f.kind }))];
+  const relisted = registered.filter((s) => { const k = st.cursors.get(lc(s.address)); return !!k && k.kind !== s.kind; });
   // A source the Hub no longer lists at the target (its Factory_ log went with a cut or a rollback): its
   // venues go, and it is scanned anew if listed again. A V4 PoolManager is the Hub's read, not a Factory_ log.
   const v4 = runOp.v4PoolManager;
   const unlisted = [...st.cursors.values()].filter((k) => k.from <= k.to && k.kind !== HUB_KIND && !st.factories.has(lc(k.source)) && !(k.kind === 4 && (v4 === null || lc(k.source) === lc(v4))));
+  // A range the last run covered from block 0 to its target whose logs differ from the counter that run read at
+  // that target was covered by a node that answered short (or long): nothing else would walk it again, so it is
+  // scanned anew ONCE. If it still does not match, the source is inconsistent (the node, or the factory's counter):
+  // that is reported in the result on every run, and the scan is not repeated (it would read the chain from block 0
+  // on every run for as long as the counts differ). `rescanned` carries the sources already scanned anew, run to run,
+  // until their count matches again or the source goes; it is stored with the wipe in one append, so a crash cannot
+  // leave the mark without the rescan.
+  const prevRun = st.run;
+  const done = new Set([...relisted.map((s) => lc(s.address)), ...unlisted.map((k) => lc(k.source))]);
+  const missed = (k: Cursor): boolean => {
+    const n = prevRun?.counters[lc(k.source)];
+    return !!prevRun && k.kind !== HUB_KIND && k.from === 0 && k.to === prevRun.target && typeof n === 'number' && k.logs !== n;
+  };
+  const was = new Set(prevRun?.rescanned ?? []);
+  const suspect = [...st.cursors.values()].filter((k) => !done.has(lc(k.source)) && !was.has(lc(k.source)) && missed(k));
+  // A mark goes only when a measured counter matches the whole range: a run that read no number for the source measured nothing.
+  const matched = (k: Cursor): boolean => {
+    const n = prevRun?.counters[lc(k.source)];
+    return !!prevRun && k.from === 0 && k.to === prevRun.target && typeof n === 'number' && k.logs === n;
+  };
+  const carried = [...was].filter((a) => { const k = st.cursors.get(a); return !!k && !done.has(a) && !matched(k); });
+  runOp.rescanned = [...suspect.map((k) => lc(k.source)), ...carried];
+  await append(c, [runOp, ...suspect.flatMap((k): IndexOp[] => [{ o: 'd', source: k.source, after: -1 }, cursorOp({ address: k.source, kind: k.kind }, t.target + 1, t.target, t.hash, false)])]);
+  await append(c, relisted.flatMap((s): IndexOp[] => [{ o: 'd', source: s.address, after: -1 }, cursorOp(s, t.target + 1, t.target, t.hash, false)]));
   await append(c, unlisted.flatMap((k): IndexOp[] => [{ o: 'd', source: k.source, after: -1 }, cursorOp({ address: k.source, kind: k.kind }, t.target + 1, t.target, t.hash, false)]));
 
   // 6. Large or small: the counter decides; without one, the logs seen so far (and found during the walk).
@@ -292,8 +344,10 @@ async function body(c: Ctx, hub: Address, t: Target, layer2: boolean) {
     return !!cur && (cur.large || cur.logs > smallMax);
   };
   let recent: number | null = null;
-  const recentFloor = async (): Promise<number> => {
-    if (recent !== null) return recent;
+  // One sample for the run: workers that find their source large at the same time share the request in flight.
+  let recentP: Promise<number> | null = null;
+  const recentFloor = (): Promise<number> => (recentP ??= sampleFloor());
+  const sampleFloor = async (): Promise<number> => {
     const n = Math.min(RATE_SAMPLE, t.target);
     const b = n > 0 ? await getBlock(c.m, c.rpc, t.target - n) : null;
     const dt = b ? t.timestamp - b.timestamp : NaN;
@@ -314,18 +368,49 @@ async function body(c: Ctx, hub: Address, t: Target, layer2: boolean) {
   const now = c.logsRead ? (await getBlock(c.m, c.rpc, t.target))?.hash ?? null : t.hash;
   if (now === null || lc(now) !== lc(t.hash)) {
     c.errors.push(`block ${t.target}: hash ${now ?? 'not answered'} after the scan, ${t.hash} before: rescanned from block ${t.target - REORG_DEPTH} next run`);
-    await append(c, [...materialize(c.all).cursors.values()].filter((k) => k.from <= k.to && k.to === t.target && k.hash !== null && lc(k.hash) === lc(t.hash)).map((k) => cursorOp({ address: k.source, kind: k.kind }, k.from, k.to, null, k.large)));
+    const cur = [...materialize(c.all).cursors.values()];
+    await append(c, cur.filter((k) => k.from <= k.to && k.to === t.target && k.hash !== null && lc(k.hash) === lc(t.hash)).map((k) => cursorOp({ address: k.source, kind: k.kind }, k.from, k.to, null, k.large)));
+    // A walk this run stopped below the target read its logs on the same moving chain, and its anchor would pass again if the target's
+    // block came back: it is rolled back now as the tip check would (REORG_DEPTH under its tip). The tip it keeps has no hash: the next run
+    // keeps it while this run's target still has the hash this run stored (anchoredByRun), and rolls it back again otherwise.
+    await append(c, cur.filter((k) => k.from <= k.to && k.to < t.target && k.anchor && k.anchor.block === t.target && lc(k.anchor.hash) === lc(t.hash)).flatMap((k): IndexOp[] => {
+      const keep = k.to - REORG_DEPTH, s = { address: k.source, kind: k.kind };
+      return [{ o: 'd', source: k.source, after: keep }, keep < k.from ? cursorOp(s, t.target + 1, t.target, t.hash, k.large) : cursorOp(s, k.from, keep, null, k.large)];
+    }));
     return;
   }
+  // The target kept its hash through the scan: the ranges this run's walks took to it are checked, and their anchors go.
+  // A range that stopped below the target keeps its anchor: the next run checks it (its tip has no hash of its own).
+  await append(c, [...materialize(c.all).cursors.values()].filter((k) => k.anchor && k.to === t.target && k.anchor.block === t.target && lc(k.anchor.hash) === lc(t.hash))
+    .map((k) => cursorOp({ address: k.source, kind: k.kind }, k.from, k.to, t.hash, k.large)));
 
-  // 7. symbol() and name() of every token with no reading yet, in lots stored one by one.
+  // A source scanned anew once and still short of (or over) its counter is inconsistent: said in the result, on
+  // every run, and not scanned a second time (a store that never matches needs a node that answers whole, then a new store).
+  const after = materialize(c.all);
+  for (const a of runOp.rescanned ?? []) {
+    const k = after.cursors.get(a), n = runOp.counters[a];
+    if (k && k.from === 0 && k.to >= t.target && typeof n === 'number' && k.logs !== n) {
+      c.errors.push(`inconsistent source ${k.source}: ${k.logs} creation logs from block 0 to ${k.to} but its counter reads ${n} at block ${t.target}; it was scanned anew once and is not scanned again (use a node that answers whole, on a new store)`);
+    }
+  }
+
+  // 7. symbol() and name() of every token with no reading yet, in lots stored one by one. The reads are pinned to
+  // the target's hash (EIP-1898): the hash check above ran before them, and by number a reorg after it would store
+  // another branch's text under this snapshot. A pin the node does not serve stops the step: the lot
+  // it stops in stores nothing, the lots stored before it stay.
   if (!multicall) return;
   st = materialize(c.all);
   // A reading the transport failed is absent, not a value: it is read again; a revert or a non-string stays.
   const unread = [...st.byToken.keys()].filter((k) => { const x = st.tokens.get(k); return k !== ZERO && (!x || transportFailed(x)); }) as Address[];
+  const storeTexts = (texts: readonly TokenText[]) => append(c, texts.map((x) => ({ o: 'k' as const, ...x })));
   for (let i = 0; i < unread.length; i += SYMBOL_LOT) {
-    const texts = await readTexts(c.m, c.rpc, unread.slice(i, i + SYMBOL_LOT), t.target);
-    await append(c, texts.map((x) => ({ o: 'k' as const, ...x })));
+    let texts: TokenText[];
+    // A stop inside a lot keeps the tokens read before it (the rest stay unread, and the run says it stopped).
+    try { texts = await readTexts(c.m, c.rpc, unread.slice(i, i + SYMBOL_LOT), { number: t.target, hash: t.hash }); } catch (e) {
+      if (e instanceof PartialStop) await storeTexts(e.partial as TokenText[]);
+      throw e;
+    }
+    await storeTexts(texts);
   }
 }
 
@@ -343,9 +428,14 @@ async function scanSources(
     if (k.from > k.to || k.to <= t.target) continue;
     cut.push({ o: 'd', source: k.source, after: t.target }, cursorOp({ address: k.source, kind: k.kind }, Math.min(k.from, t.target + 1), t.target, t.hash, k.large));
   }
+  // The token text read above the target goes with them: a venue kept below it must not match a symbol read in a
+  // block that is no longer part of the snapshot.
+  if (cut.length > 0) cut.push({ o: 't', after: t.target });
   await append(c, cut);
   const st = materialize(c.all);
   const cur = (s: Source): Cursor | undefined => st.cursors.get(lc(s.address));
+  // Every range a walk writes is anchored to this run's target until the target's hash is checked again.
+  const anchor = { block: t.target, hash: t.hash };
   // Up: sources sharing a tip below the target share every getLogs.
   const groups = new Map<number, Source[]>();
   for (const s of sources) { const k = cur(s); if (k && k.from <= k.to && k.to < t.target) groups.set(k.to, [...(groups.get(k.to) ?? []), s]); }
@@ -355,7 +445,7 @@ async function scanSources(
       dir: 'up', from: to + 1, to: t.target, span, meter: c.m,
       fetch: (lo, hi) => { c.logsRead = true; return getLogs(c.m, c.rpc, group, lo, hi); },
       commit: async (_lo, hi, logs) => {
-        await append(c, [...opsOf(group, logs), ...group.map((s) => cursorOp(s, from.get(lc(s.address))!, hi, hi === t.target ? t.hash : null, large.has(lc(s.address)) || !!cur(s)?.large))]);
+        await append(c, [...opsOf(group, logs), ...group.map((s) => cursorOp(s, from.get(lc(s.address))!, hi, hi === t.target ? t.hash : null, large.has(lc(s.address)) || !!cur(s)?.large, anchor))]);
         return true;
       },
     });
@@ -384,7 +474,7 @@ async function scanSources(
           logs += ops.length;
           if (hiEdge === null) hiEdge = hi;
           if (!isL && logs > smallMax) { isL = true; grew = true; }
-          await append(c, [...ops, cursorOp(s, lo, hiEdge, hash, isL)]);
+          await append(c, [...ops, cursorOp(s, lo, hiEdge, hash, isL, anchor)]);
           top = lo - 1;
           return !grew;
         },
@@ -407,7 +497,13 @@ function discovery(st: IndexState, t: Target | null, run: Discovery['run'] | nul
     // factory answered that it has none: a counter that was not measured is not "none".
     const noCounter = !COUNTER_REQUIRED.has(kind) && (!COUNTERS[kind]?.length || (!!r && Object.hasOwn(r.counters, lc(source))));
     const valid = !!k && k.from <= k.to;
-    const complete = valid && target !== null && k!.from === 0 && k!.to >= target && k!.malformed === 0 && (counter === null ? noCounter : k!.logs === counter);
+    // The cursor's tip must be anchored (a tip that lost its hash was rejected by the post-scan check) and checked (no
+    // anchor left: a run stopped before its post-scan check leaves logs read by number that no hash has confirmed), the cursor
+    // must be of the kind the Hub lists the source under, and the Hub's cursor must end at the RunOp's target, with its hash:
+    // Factory_ logs newer than the RunOp, or read on a block that replaced the RunOp's at the same height (confirmations 0),
+    // are a membership its counters and cursors do not speak of.
+    const anchored = valid && k!.hash !== null && !k!.anchor && k!.kind === kind && (role !== 'hub' || (k!.to === target && lc(k!.hash!) === lc(r!.hash)));
+    const complete = anchored && target !== null && k!.from === 0 && k!.to >= target && k!.malformed === 0 && (counter === null ? noCounter : k!.logs === counter);
     coverage.push({ source, kind, role, fromBlock: valid ? k!.from : null, toBlock: valid ? k!.to : null, complete, logs: k?.logs ?? 0, malformed: k?.malformed ?? 0, counter, large: !!k?.large || (counter !== null && counter > smallMax) });
   };
   if (r) cov(r.hub, HUB_KIND, 'hub');
@@ -430,14 +526,14 @@ function discovery(st: IndexState, t: Target | null, run: Discovery['run'] | nul
   const admitted = r?.factoryCount ?? null;
   const match = admitted !== null && seenF === admitted;
   const large = coverage.filter((x) => x.large);
-  // The target is the stored snapshot's (the one asOfBlock and complete speak of): a target this run
-  // resolved but never stored a RunOp for is not reported.
-  const sameRun = !!t && !!r && t.target === r.target && lc(t.hash) === lc(r.hash);
+  // The target is the stored snapshot's (the one asOfBlock and complete speak of), all of it: a target this run resolved but
+  // never stored a RunOp for is not reported, nor its head or confirmation count: a run that resolves the same finalized block
+  // under a newer head or with another count and stops before its RunOp leaves the stored values standing.
   const out: Discovery = {
     mode: 'onchain',
     asOfBlock: target,
     complete: !!r && match && coverage.length > 0 && coverage.every((x) => x.complete) && notCovered.length === 0 && unread === 0 && r.failed.length === 0,
-    target: sameRun ? { head: t.head, target: t.target, hash: t.hash, by: t.by, confirmations: t.confirmations, unindexedTail: t.unindexedTail } : r ? { head: r.head, target: r.target, hash: r.hash, by: r.by, confirmations: 0, unindexedTail: r.head - r.target } : null,
+    target: r ? { head: r.head, target: r.target, hash: r.hash, by: r.by, confirmations: r.confirmations ?? 0, confirmationsKnown: r.confirmations !== undefined, unindexedTail: r.head - r.target } : null,
     coverage,
     factories: { admitted, seen: seenF, match },
     tokens: { known: symbolRead + symbolFailed + unread, symbolRead, symbolFailed, unread },

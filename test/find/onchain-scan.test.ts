@@ -13,10 +13,10 @@ import { join } from 'node:path';
 import { decodeFunctionData, encodeAbiParameters, encodeFunctionResult, keccak256, parseAbi, toBytes, type Address, type Hex } from 'viem';
 import { blockOf, COUNTERS, CREATION_EVENTS, decodeCreation, FACTORY_EVENT, HUB_CALLS, type RawLog } from '../../src/find/onchain/kinds.js';
 import { getBlock, Meter, MeterStop, resolveTarget, why, type ChainRpc } from '../../src/find/onchain/rpc.js';
-import { getLogs, HUB_KIND, ONE_BLOCK_RETRIES, opsOf, walk, type Source } from '../../src/find/onchain/scan.js';
-import { callMany, decodeText, MAX_SUBCALLS, MULTICALL3, readTexts, textOf, wordAddress, wordNumber, type Call } from '../../src/find/onchain/symbols.js';
+import { cursorOp, getLogs, HUB_KIND, ONE_BLOCK_RETRIES, opsOf, walk, type Source } from '../../src/find/onchain/scan.js';
+import { callMany, decodeText, MAX_SUBCALLS, MULTICALL3, PartialStop, PinLost, readTexts, textOf, wordAddress, wordNumber, type Call, type TokenText } from '../../src/find/onchain/symbols.js';
 import { FileStore, materialize, MemoryStore, type IndexOp } from '../../src/find/onchain/store.js';
-import { addr, FakeChain, factoryLog, hex, pad, v2Log, word, type FakeLog } from './fake-rpc.js';
+import { addr, FakeChain, factoryLog, hex, pad, v2Log, v3Log, word, type FakeLog } from './fake-rpc.js';
 
 const topicOf = (sig: string): Hex => keccak256(toBytes(sig));
 const selectorOf = (sig: string): Hex => topicOf(sig).slice(0, 10) as Hex;
@@ -441,6 +441,60 @@ test('[range] opsOf: a Hub Factory_ with kind and mode up to 255 is a factory, a
   assert.deepEqual(opsOf([{ address: F, kind: 0 }], [{ ...rawOf(v2Log(F, addr(0xa), addr(0xb), addr(0), 7, 9)) }]), [{ o: 'm', source: F, block: 7, logIndex: 9 }]);
 });
 
+// Mutant: scan.ts walk `Math.max(1, Math.floor(asked))` -> `Math.max(1, asked)` -> span 1.5 asks [2.5, 3], the split ranges are reversed, the walk ends 'requests' (done:false) instead of done:true.
+// Mutant: scan.ts walk `Number.isNaN(asked) ? INITIAL_SPAN : ...` -> `... : ...` without the NaN branch -> a NaN span asks [NaN, NaN] ranges.
+// Mutant: scan.ts walk `Math.max(1, ...)` -> `Math.max(0, ...)` -> span 0 asks the empty range [3, 2] and never moves.
+test('[range] walk with a fractional, NaN or zero span asks whole, ordered ranges (a node that refuses others still finishes)', async () => {
+  const ask = async (dir: 'down' | 'up', span: number, to = 3) => {
+    const meter = new Meter(60);
+    const rpc = { request: async () => [] };
+    const ranges: [number, number][] = [];
+    const res = await walk({ dir, from: 0, to, span, meter, fetch: async (lo, hi) => {
+      await meter.call(rpc, 'eth_getLogs', []);
+      ranges.push([lo, hi]);
+      if (!Number.isInteger(lo) || !Number.isInteger(hi) || lo > hi) throw new Error(`invalid range [${lo}, ${hi}]`);
+      return [];
+    }, commit: async () => true });
+    return { res, ranges };
+  };
+  const down = [[3, 3], [2, 2], [1, 1], [0, 0]], up = [[0, 0], [1, 1], [2, 2], [3, 3]];
+  for (const [dir, want] of [['down', down], ['up', up]] as const) {
+    for (const span of [1.5, 0]) {
+      const r = await ask(dir, span);
+      assert.deepEqual(r.res, { done: true }, `${dir} span ${span}`);
+      assert.deepEqual(r.ranges, want, `${dir} span ${span}`);
+    }
+  }
+  // NaN is the default span and Infinity is one range: whole walk in one request.
+  for (const span of [NaN, Infinity]) {
+    const r = await ask('down', span);
+    assert.deepEqual([r.res, r.ranges], [{ done: true }, [[0, 3]]], String(span));
+  }
+});
+
+// Mutant: scan.ts opsOf `if (!own.has(topic0)) continue;` removed -> a PairCreated of a kind-1 source in a grouped answer is counted as a malformed log (cursor malformed 1, and its source is not complete).
+test('[vector] a grouped getLogs: an event of another source\'s kind is not this source\'s malformed log', async () => {
+  const F1 = addr(0xf1);
+  const group: Source[] = [{ address: F, kind: 0 }, { address: F1, kind: 1 }];
+  const chain = new FakeChain({ head: 100, logs: [
+    v2Log(F, addr(0xa), addr(0xb), addr(0x101), 5),
+    v2Log(F1, addr(0xa), addr(0xb), addr(0x102), 6),
+    v3Log(F1, addr(0xa), addr(0xb), addr(0x103), 7),
+  ] });
+  const logs = await getLogs(new Meter(), chain, group, 0, 10);
+  assert.equal(logs.length, 3);
+  const ops = opsOf(group, logs);
+  assert.deepEqual(ops.map((o) => [o.o, o.source, o.block]), [['v', F, 5], ['v', F1, 7]]);
+  const st = materialize([...ops, cursorOp(group[0], 0, 10, null, false), cursorOp(group[1], 0, 10, null, false)]);
+  assert.deepEqual([...st.cursors.values()].map((c) => [c.source, c.logs, c.malformed]), [[F, 1, 0], [F1, 1, 0]]);
+});
+
+// Mutant: scan.ts opsOf `{ o: 'm', ... }` branch of the decode -> dropped (the log is skipped) -> a same-kind log with the right topic0 and short data is not counted malformed: the topic filter must not hide real malformed logs.
+test('[vector] opsOf still counts a same-kind log with the right topic0 and short data as malformed', () => {
+  const bad = { ...rawOf(v2Log(F, addr(0xa), addr(0xb), addr(0x101), 5, 3)), data: '0x1234' as Hex };
+  assert.deepEqual(opsOf([{ address: F, kind: 0 }, { address: addr(0xf1), kind: 1 }], [bad]), [{ o: 'm', source: F, block: 5, logIndex: 3 }]);
+});
+
 // ---------------------------------------------------------------- symbols.ts
 
 /** A node that answers eth_call over a FakeChain and records each aggregate3 lot (targets and calldata). */
@@ -663,8 +717,7 @@ test('[unit] FileStore is append-only: the first run is a prefix of the file aft
   }
 });
 
-// Mutant: n/a while red: src bug at 74eb4a9 (FileStore.append writes after a torn line; reported in A3-scan.md (c)).
-// After a fix (start the append on a new line): drop that guard -> the first op of the append is glued to the torn line and lost.
+// Mutant: FileStore.append without the torn-tail handling (`if (torn) {...}` removed) -> the first op of the append is glued to the torn line and lost.
 // A crash leaves a torn last line; the next run appends after it. Its first op must survive.
 test('[vector] FileStore: an append after a torn last line keeps every op of that append', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'onchain-scan-'));
@@ -716,6 +769,98 @@ test('[fuzz] FileStore: a crash at any byte of an append leaves that chunk all o
   }
 });
 
+// Mutant: store.ts MemoryStore.append `pushAll(l, cloned)` -> `l.push(...cloned)` -> RangeError (call stack) on a chunk of 300_000 operations.
+test('[range] MemoryStore.append takes a chunk of 300_000 operations (no spread of the whole chunk into push)', async () => {
+  const s = new MemoryStore();
+  const ops: IndexOp[] = Array.from({ length: 300_000 }, (_, i) => ({ o: 'm', source: S, block: i, logIndex: 0 }));
+  await s.append(8453, ops);
+  const got = await s.load(8453);
+  assert.equal(got.length, 300_000);
+  assert.deepEqual(got[299_999], ops[299_999]);
+});
+
+// Mutant: store.ts MemoryStore.append clones inside `pushAll` (`for (const o of ops) l.push(structuredClone(o))`) -> a clone that throws leaves the ops before it in the store.
+test('[vector] MemoryStore.append: a chunk with an op that cannot be cloned leaves nothing of that chunk', async () => {
+  const s = new MemoryStore();
+  await s.append(8453, [cursor(S, 0, 10)]);
+  const bad = { ...(venueOp(V1, 11) as object), boom: () => 1 } as unknown as IndexOp;
+  await assert.rejects(s.append(8453, [venueOp(addr(0xc1), 11), bad]));
+  assert.deepEqual(await s.load(8453), [cursor(S, 0, 10)]);
+});
+
+// Mutant: store.ts FileStore.load `pushAll(out, v)` -> `out.push(...v)` -> RangeError (call stack) on a line holding 300_000 operations.
+test('[range] FileStore.load reads one line holding 300_000 operations', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'onchain-scan-'));
+  try {
+    const ops: IndexOp[] = Array.from({ length: 300_000 }, (_, i) => ({ o: 'm', source: S, block: i, logIndex: 0 }));
+    await writeFile(join(dir, '8453.jsonl'), JSON.stringify(ops) + '\n', 'utf8');
+    const got = await new FileStore(dir).load(8453);
+    assert.equal(got.length, 300_000);
+    assert.deepEqual(got[299_999], ops[299_999]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+// Mutant: store.ts FileStore.load `if (i === lines.length - 1) continue; throw ...` -> `continue;` always (the old skip of any unparsable line) -> a damaged middle line is skipped and the cursor after it claims what it held.
+// Mutant: store.ts FileStore.load `if (i === lines.length - 1) continue;` removed -> a torn last line throws and the index is unreadable after a crash.
+test('[vector] FileStore.load: a damaged line in the middle throws and names the line; a torn last line is ignored', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'onchain-scan-'));
+  try {
+    const p = join(dir, '8453.jsonl');
+    const a: IndexOp[] = [venueOp(V1, 10), cursor(S, 0, 10)];
+    const b: IndexOp[] = [venueOp(addr(0xc1), 11), cursor(S, 0, 11)];
+    const line = (x: IndexOp[]) => JSON.stringify(x) + '\n';
+    const s = new FileStore(dir);
+    await writeFile(p, line(a) + '{"o":"v","source":"0x\n' + line(b), 'utf8');
+    await assert.rejects(s.load(8453), /line 2 is not valid JSON/);
+    await writeFile(p, line(a) + line(b) + '{"o":"v","source":"0x', 'utf8');
+    assert.deepEqual(await s.load(8453), [...a, ...b]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+// Mutant: store.ts FileStore.append `if (whole) ... else await fs.truncate(p, cut)` -> `await fs.appendFile(p, '\n', 'utf8')` always (the old prefix-newline) -> the torn bytes stay as a middle line and the next load throws.
+// Mutant: store.ts FileStore.append `else await fs.truncate(p, cut)` -> `else {}` -> the new op is glued to the torn bytes and lost.
+test('[vector] FileStore.append after a torn tail leaves a file whose every line parses, with the new op kept', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'onchain-scan-'));
+  try {
+    const p = join(dir, '8453.jsonl');
+    const s = new FileStore(dir);
+    const a: IndexOp[] = [venueOp(V1, 10), cursor(S, 0, 10)];
+    const b: IndexOp[] = [venueOp(addr(0xc1), 11), cursor(S, 0, 11)];
+    await s.append(8453, a);
+    await appendFile(p, '{"o":"v","source":"0x', 'utf8');
+    await s.append(8453, b);
+    const lines = (await readFile(p, 'utf8')).split('\n');
+    assert.equal(lines.pop(), '');
+    assert.equal(lines.length, 2);
+    for (const l of lines) JSON.parse(l);
+    assert.deepEqual(await s.load(8453), [...a, ...b]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+// Mutant: store.ts FileStore.append `if (whole) await fs.appendFile(p, '\n', 'utf8'); else truncate` -> truncate always -> a last line that was written whole (only its newline missing) is cut and its chunk lost.
+test('[vector] FileStore: a last line that is whole but has no newline is kept, by load and by the next append', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'onchain-scan-'));
+  try {
+    const p = join(dir, '8453.jsonl');
+    const s = new FileStore(dir);
+    const a: IndexOp[] = [venueOp(V1, 10), cursor(S, 0, 10)];
+    const b: IndexOp[] = [venueOp(addr(0xc1), 11), cursor(S, 0, 11)];
+    await writeFile(p, JSON.stringify(a), 'utf8');
+    assert.deepEqual(await s.load(8453), a);
+    await s.append(8453, b);
+    assert.deepEqual(await s.load(8453), [...a, ...b]);
+    for (const l of (await readFile(p, 'utf8')).split('\n').filter(Boolean)) JSON.parse(l);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 // Mutant: walk calls commit before fetch -> covered by the fuzz test above (commit asserts the last fetch was that chunk).
 // Mutant: getLogs drops the range check -> covered above. This test: the scan over a node with a log cap.
 // Mutant: down split `[a, m], [m + 1, b]` -> `[a, m], [m, b]` -> a log at block m is committed twice.
@@ -739,4 +884,177 @@ test('[fuzz] walk over getLogs on a node with a log cap commits every log of the
     assert.deepEqual([...seen.keys()].sort(), want.sort(), `case ${i}`);
     assert.ok([...seen.values()].every((n) => n === 1), `case ${i}: once each`);
   }
+});
+
+// ---- Review round 3 (CodeRabbit, 2026-12-01) ----
+
+// Mutant: drop `if (topics.length !== row.topics) return null;` in decodeCreation -> a V3 PoolCreated without its fee topic decodes as a venue.
+test('[kinds] a creation log short of (or over) its indexed fields is malformed; each row counts its topics from the signature', () => {
+  const T0 = pad(addr(0xa1)), T1 = pad(addr(0xa2)), V = addr(0xbeef);
+  const v3 = CREATION_EVENTS.find((e) => e.kind === 1 && e.signature.startsWith('PoolCreated(address,address,uint24'))!;
+  const v2 = CREATION_EVENTS.find((e) => e.kind === 0)!;
+  const v3data = `${word(10)}${pad(V).slice(2)}` as Hex;
+  const v2data = `${pad(V)}${word(1).slice(2)}` as Hex;
+  const ok3: RawLog = { address: V, topics: [v3.topic0, T0, T1, word(500)], data: v3data, blockNumber: '0x5', logIndex: '0x0' };
+  assert.ok(decodeCreation(1, ok3), 'a whole V3 PoolCreated decodes');
+  assert.equal(decodeCreation(1, { ...ok3, topics: [v3.topic0, T0, T1] }), null, 'no fee topic: malformed');
+  const ok2: RawLog = { address: V, topics: [v2.topic0, T0, T1], data: v2data, blockNumber: '0x5', logIndex: '0x0' };
+  assert.ok(decodeCreation(0, ok2), 'V2 keeps its three-topic layout');
+  assert.equal(decodeCreation(0, { ...ok2, topics: [v2.topic0, T0, T1, word(1)] }), null, 'a fourth topic is not a V2 PairCreated');
+  // Oracle independent of the row: 1 + parameters - data words.
+  for (const e of CREATION_EVENTS) {
+    const params = e.signature.slice(e.signature.indexOf('(') + 1, -1).split(',').length;
+    assert.equal(e.topics, 1 + params - e.dataWords, e.signature);
+  }
+});
+
+// Mutant: `String(headHex).slice(0, 40)` without scrubUrls first -> the cut URL keeps its userinfo key where the host is read.
+test('[rpc] a malformed head reply is scrubbed whole before its excerpt: a key in the userinfo never reaches the error', async () => {
+  const KEY = '9f8e7d6c5b4a39281706f5e4d3c2b1a0ffee';
+  const rpc: ChainRpc = { request: async (a) => (a.method === 'eth_blockNumber' ? `https://${KEY}@rpc.example.org/` : null) };
+  const err = await resolveTarget(new Meter(), rpc, 64).then(() => null, (e) => e);
+  assert.ok(err instanceof Error, 'a URL is not a block number');
+  assert.ok(!why(err).includes(KEY.slice(0, 12)), why(err));
+  assert.match(why(err), /not a block number/);
+});
+
+// Mutant: drop the logIndex check in getLogs -> two Factory_ logs of one block without logIndex both get index 0 and the second overwrites the first.
+test('[scan] getLogs rejects a log without a valid logIndex (split and retried), an explicit 0 stays valid', async () => {
+  const hub = addr(0x11);
+  const l = (f: number, logIndex?: unknown) => ({ ...factoryLog(hub, addr(f), 0, 5), blockNumber: '0x5', logIndex });
+  const answer = (logs: unknown[]): ChainRpc => ({ request: async () => logs });
+  const src: Source[] = [{ address: hub, kind: HUB_KIND }];
+  for (const bad of [undefined, null, 'x1', '0x', -1, 1.5]) {
+    await assert.rejects(getLogs(new Meter(), answer([l(0xf2, '0x0'), l(0xf3, bad)]), src, 0, 9), /logIndex/, String(bad));
+  }
+  const ok = await getLogs(new Meter(), answer([l(0xf2, 0), l(0xf3, '0x1')]), src, 0, 9);
+  const f = opsOf(src, ok).map((x) => (x.o === 'f' ? `${x.factory}:${x.block}:${x.logIndex}` : x.o));
+  assert.deepEqual(f, [`${addr(0xf2)}:5:0`, `${addr(0xf3)}:5:1`], 'two Factory_ logs of block 5, two identities');
+});
+
+// Mutant: drop the maxPerLot guard in callMany -> a lot size of 0 spins forever (no request starts, the meter cannot stop it).
+// Mutant: drop the `maxPerLot >= 2` guard in readTexts -> readTexts(..., 1) fails in callMany, not by its own name.
+test('[symbols] lot sizes that hold no call are refused before any request; an odd size still reads', async () => {
+  let calls = 0;
+  const rpc: ChainRpc = { request: async () => { calls++; throw new Error('no node'); } };
+  const c: Call[] = [{ to: addr(1), data: '0x01' }];
+  for (const n of [0, -1, 1.5, NaN, Infinity]) await assert.rejects(callMany(new Meter(), rpc, c, 1, n), RangeError, String(n));
+  for (const n of [1, 0, NaN]) await assert.rejects(readTexts(new Meter(), rpc, [addr(1)], 1, n), /readTexts/, String(n));
+  assert.equal(calls, 0, 'no request started');
+  const chain = new FakeChain({ head: 10, tokens: { [addr(0xa1)]: { symbol: { string: 'AAA' }, name: { string: 'A' } }, [addr(0xa2)]: { symbol: { string: 'BBB' }, name: { string: 'B' } }, [addr(0xa3)]: { symbol: { string: 'CCC' }, name: { string: 'C' } } } });
+  const r = await readTexts(new Meter(), chain, [addr(0xa1), addr(0xa2), addr(0xa3)], 10, 5);
+  assert.deepEqual(r.map((x) => x.symbol), ['AAA', 'BBB', 'CCC']);
+});
+
+// ---- Review round 4 (CodeRabbit, 2026-12-01) ----
+
+// Mutant: callMany `throw new PartialStop(e.reason, out.slice(0, a))` -> `throw e` -> the two lots read before the stop are lost.
+// Mutant: `out.slice(0, a)` -> `out.slice(0, b)` -> the stopped lot's slots (holes) are handed over as read.
+test('[unit] callMany stopped by the meter hands over the results of every lot completed before the stop, in call order', async () => {
+  const chain = counterChain(12);
+  const e = await callMany(new Meter(2), chain, counterCalls(12), 50, 4).then(() => null, (x: unknown) => x);
+  assert.ok(e instanceof PartialStop && e instanceof MeterStop, 'still a meter stop');
+  assert.equal((e as PartialStop<unknown>).reason, 'requests');
+  const got = (e as PartialStop<ReturnType<typeof counterCalls>>).partial as unknown as Parameters<typeof wordNumber>[0][];
+  assert.equal(got.length, 8);
+  assert.deepEqual(got.map(wordNumber), [0, 1, 2, 3, 4, 5, 6, 7]);
+  assert.equal(chain.count('eth_call'), 2);
+});
+
+// Mutant: readTexts `Math.floor(done.length / 2)` -> `Math.ceil(done.length / 2)` -> the token whose symbol() was read and name() was not is
+// handed over with a missing read (textOf throws on it).
+test('[range] readTexts stopped between a token\'s two reads (an odd bisected lot) keeps only the tokens read whole', async () => {
+  const T = (n: number) => addr(0x3000 + n);
+  const chain = new FakeChain({ head: 100, tokens: { [T(1)]: { symbol: { string: 'ONE' }, name: { string: 'One' } }, [T(2)]: { symbol: { string: 'TWO' }, name: { string: 'Two' } }, [T(3)]: { symbol: { string: 'THR' }, name: { string: 'Three' } } } });
+  // Six subcalls draw an error; three pass: [0,6) fails, [0,3) is read (token 1, and token 2's symbol), the meter stops [3,6).
+  const node = recordingNode(chain, (t) => t.length === 6);
+  const e = await readTexts(new Meter(2), node.rpc, [T(1), T(2), T(3)], 77, 6).then(() => null, (x: unknown) => x);
+  assert.deepEqual(node.lots.map((l) => l.length), [6, 3]);
+  assert.ok(e instanceof PartialStop, `a partial stop, got ${String(e)}`);
+  const texts = (e as PartialStop<TokenText[]>).partial;
+  assert.deepEqual(texts.map((x) => [x.token, x.symbol, x.name, x.readAtBlock]), [[T(1), 'ONE', 'One', 77]]);
+});
+
+// Mutant: symbols.ts aggregate `{ blockHash: block.hash, requireCanonical: true }` -> `{ blockHash: block.hash }` -> the pin is sent
+// without requireCanonical (a node may then answer from a block it no longer holds canonical).
+// Mutant: symbols.ts callMany without the pinned probe -> no empty lot after the poisoned call's three tries.
+// Mutant: symbols.ts callMany `throw new PinLost(` placed before the probe (abort on any failed single call) -> the call
+// that only failed itself stops the batch, and calls 0, 1 and 3 are lost.
+test('[unit] callMany under a pin sends { blockHash, requireCanonical: true }; a failed single call is followed by one empty probe that passes', async () => {
+  const POISON = addr(0x1002).toLowerCase();
+  const chain = counterChain(4);
+  const b = (await getBlock(new Meter(), chain, 50))!;
+  const node = recordingNode(chain, (t) => t.includes(POISON));
+  const res = await callMany(new Meter(), node.rpc, counterCalls(4), { number: 50, hash: b.hash }, 4);
+  // [0,4) fails, [0,2) ok, [2,4) fails, [2,3) x3 fails, the probe (no call) passes, [3,4) ok.
+  assert.deepEqual(node.lots.map((l) => l.length), [4, 2, 2, 1, 1, 1, 0, 1]);
+  assert.deepEqual(res.map(wordNumber), [0, 1, null, 3]);
+  // The lots the wrapper failed never reach the node: the three that did ([0,2), the probe, [3,4)) carry the pin.
+  const pins = chain.calls.filter((x) => x.method === 'eth_call').map((x) => x.params[1]);
+  assert.equal(pins.length, 3);
+  for (const p of pins) assert.deepEqual(p, { blockHash: b.hash, requireCanonical: true });
+});
+
+// Mutant: symbols.ts the probe run once per callMany (a `probed` flag) instead of after every failed single call -> after the
+// pin is lost, every remaining call is split down to single calls with three tries each, and no PinLost is thrown.
+// Mutant: symbols.ts the probe's `throw new PinLost(...)` -> `throw new PartialStop('requests', out.slice(0, a))` -> the calls read
+// before it are handed over as if a budget had stopped the batch.
+test('[vector] callMany under a pin lost mid-batch: the next failed single call is probed, PinLost is thrown, nothing is handed over', async () => {
+  const POISON = addr(0x1001).toLowerCase();
+  const chain = counterChain(8);
+  const b = (await getBlock(new Meter(), chain, 50))!;
+  let probes = 0;
+  const node = recordingNode(chain, (t) => t.includes(POISON));
+  // The first probe passes, then block 50 is replaced: from there on the node no longer serves the pinned hash.
+  const rpc: ChainRpc = { request: async (a) => { const r = await node.rpc.request(a); if (node.lots.at(-1)?.length === 0 && ++probes === 1) chain.reorg(0, 'b', []); return r; } };
+  const e = await callMany(new Meter(), rpc, counterCalls(8), { number: 50, hash: b.hash }, 8).then(() => null, (x: unknown) => x);
+  assert.ok(e instanceof PinLost && !(e instanceof MeterStop), `PinLost, got ${String(e)}`);
+  assert.match((e as Error).message, /block 50 0x[0-9a-f]{64} not served by hash/);
+  // [0,8) [0,4) [0,2) fail, [0,1) ok, [1,2) x3, probe ok; reorg; [2,4) fails, [2,3) x3, probe fails: 13 lots, two of them probes.
+  assert.deepEqual(node.lots.map((l) => l.length), [8, 4, 2, 1, 1, 1, 1, 0, 2, 1, 1, 1, 0]);
+});
+
+// ---- Review round 4 (CodeRabbit, PR #32) ----
+
+// Mutant: getLogs logIndex check without `Number.isSafeInteger(parseInt(li, 16))` on the hex form -> 0x20000000000000 and 0x20000000000001
+// both read 2^53: two Factory_ logs of one block share an identity and the first is overwritten.
+test('[range] getLogs: a hex logIndex must be a safe integer (2^53 - 1 is valid, 2^53 is not); 0 and 0x0 stay valid', async () => {
+  const hub = addr(0x11);
+  const l = (f: number, logIndex: unknown) => ({ ...factoryLog(hub, addr(f), 0, 5), blockNumber: '0x5', logIndex });
+  const answer = (logs: unknown[]): ChainRpc => ({ request: async () => logs });
+  const src: Source[] = [{ address: hub, kind: HUB_KIND }];
+  await assert.rejects(getLogs(new Meter(), answer([l(0xf2, '0x20000000000000'), l(0xf3, '0x20000000000001')]), src, 0, 9), /logIndex/);
+  await assert.rejects(getLogs(new Meter(), answer([l(0xf2, `0x${'f'.repeat(300)}`)]), src, 0, 9), /logIndex/);
+  const ok = await getLogs(new Meter(), answer([l(0xf2, 0), l(0xf3, '0x0'), l(0xf4, '0x1fffffffffffff')]), src, 0, 9);
+  assert.deepEqual(opsOf(src, ok).map((x) => (x.o === 'f' ? x.logIndex : x.o)), [0, 0, 2 ** 53 - 1]);
+});
+
+// Mutant: the logIndex check in getLogs ahead of the `removed` filter (or applied to removed logs) -> a reply holding a live log and
+// a removed log without logIndex is refused on every try, and the live log is never committed.
+test('[vector] getLogs: a removed log without a logIndex is dropped, not an error; the live log of the reply is kept', async () => {
+  const hub = addr(0x11);
+  const l = (f: number, logIndex: unknown, removed: boolean) => ({ ...factoryLog(hub, addr(f), 0, 5), blockNumber: '0x5', logIndex, removed });
+  const answer = (logs: unknown[]): ChainRpc => ({ request: async () => logs });
+  const src: Source[] = [{ address: hub, kind: HUB_KIND }];
+  const ok = await getLogs(new Meter(), answer([l(0xf2, '0x1', false), l(0xf3, undefined, true)]), src, 0, 9);
+  assert.deepEqual(opsOf(src, ok).map((x) => (x.o === 'f' ? `${x.factory}:${x.logIndex}` : x.o)), [`${addr(0xf2)}:1`]);
+  // A live log without one is still refused.
+  await assert.rejects(getLogs(new Meter(), answer([l(0xf2, '0x1', true), l(0xf3, undefined, false)]), src, 0, 9), /logIndex/);
+});
+
+// Mutant: drop `!topics.every((x) => WORD.test(x))` in decodeCreation -> a V3 PoolCreated with `0x` (or a short word) in its fee
+// topic decodes as a venue, and a counterless factory can count it toward complete coverage.
+test('[kinds] a creation log whose indexed topics are not 32-byte words is malformed, the topic the decoder does not read included', () => {
+  const T0 = pad(addr(0xa1)), T1 = pad(addr(0xa2)), V = addr(0xbeef);
+  const v3 = CREATION_EVENTS.find((e) => e.kind === 1 && e.signature.startsWith('PoolCreated(address,address,uint24'))!;
+  const v4 = CREATION_EVENTS.find((e) => e.kind === 4)!;
+  const ok3: RawLog = { address: V, topics: [v3.topic0, T0, T1, word(500)], data: `${word(10)}${pad(V).slice(2)}` as Hex, blockNumber: '0x5', logIndex: '0x0' };
+  assert.ok(decodeCreation(1, ok3), 'a whole V3 PoolCreated decodes');
+  for (const fee of ['0x', `0x${'0'.repeat(62)}`, `0x${'0'.repeat(66)}`, `0x${'g'.repeat(64)}`] as Hex[]) {
+    assert.equal(decodeCreation(1, { ...ok3, topics: [v3.topic0, T0, T1, fee] }), null, fee);
+  }
+  const id = word(0x1d);
+  const ok4: RawLog = { address: V, topics: [v4.topic0, id, T0, T1], data: `0x${'00'.repeat(32 * 5)}` as Hex, blockNumber: '0x5', logIndex: '0x0' };
+  assert.equal(decodeCreation(4, ok4)?.venue, id, 'a whole V4 Initialize decodes');
+  assert.equal(decodeCreation(4, { ...ok4, topics: [v4.topic0, '0x' as Hex, T0, T1] }), null, 'a V4 PoolId that is not a word');
 });

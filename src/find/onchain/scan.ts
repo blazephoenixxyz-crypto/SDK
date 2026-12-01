@@ -30,7 +30,10 @@ export interface WalkOptions {
 }
 
 export async function walk(o: WalkOptions): Promise<WalkResult> {
-  const max = Math.max(1, o.span ?? INITIAL_SPAN);
+  // A whole number of blocks, at least 1 (span 0 is one block): a fraction would ask for [899.5, 900], and a
+  // node that refuses it would see the split ranges reversed, never reaching the one-block retry limit.
+  const asked = o.span ?? INITIAL_SPAN;
+  const max = Number.isNaN(asked) ? INITIAL_SPAN : Math.max(1, Math.floor(asked));
   let span = max;
   let edge = o.dir === 'down' ? o.to : o.from;
   const stack: [number, number][] = [];
@@ -82,6 +85,13 @@ export async function getLogs(m: Meter, rpc: ChainRpc, sources: readonly Source[
     const b = blockOf(l?.blockNumber);
     if (b === null || b < lo || b > hi) throw new Error(`eth_getLogs: a log at block ${String(l?.blockNumber)} outside [${lo}, ${hi}]`);
     if (!want.has(String(l.address).toLowerCase()) || !t0.has(String(l.topics?.[0]).toLowerCase() as Hex)) throw new Error('eth_getLogs: a log of an address or event not asked for');
+    // The log index is part of a log's identity in the store (two Factory_ logs of one block): a missing or invalid one is
+    // an error (split and retried), never index 0. An explicit 0 is valid. A hex one past 2^53 - 1 would read as another
+    // log's index. A removed log is dropped below and never stored: its index is not asked for.
+    if (l.removed === true) continue;
+    const li = l.logIndex;
+    const n = typeof li === 'number' ? li : typeof li === 'string' && /^0x[0-9a-f]+$/i.test(li) ? parseInt(li, 16) : NaN;
+    if (!(Number.isSafeInteger(n) && n >= 0)) throw new Error(`eth_getLogs: a log at block ${b} without a valid logIndex`);
   }
   return (r as RawLog[]).filter((l) => l.removed !== true);
 }
@@ -91,10 +101,13 @@ const WORD = /^0x[0-9a-f]{64}$/;
 
 /** The ops one chunk's logs produce, for the sources it was asked for. */
 export function opsOf(sources: readonly Source[], logs: readonly RawLog[]): IndexOp[] {
-  const byAddr = new Map(sources.map((s) => [s.address.toLowerCase(), s]));
+  const byAddr = new Map(sources.map((s) => [s.address.toLowerCase(), { s, own: new Set(topicsOf(s.kind)) }]));
   const ops: IndexOp[] = [];
   for (const l of logs) {
-    const s = byAddr.get(String(l.address).toLowerCase())!;
+    const { s, own } = byAddr.get(String(l.address).toLowerCase())!;
+    // A grouped request asks every address for every event of the group: an event of another source's kind
+    // is not this source's log (a single-source scan would never have asked for it), so it is not counted.
+    if (!own.has(String(l.topics?.[0]).toLowerCase() as Hex)) continue;
     const block = blockOf(l.blockNumber)!;
     if (s.kind === HUB_KIND) {
       const f = String(l.topics[1] ?? '').toLowerCase();
@@ -114,4 +127,5 @@ export function opsOf(sources: readonly Source[], logs: readonly RawLog[]): Inde
   return ops;
 }
 
-export const cursorOp = (s: Source, from: number, to: number, hash: Hex | null, large: boolean): CursorOp => ({ o: 'c', source: s.address, kind: s.kind, from, to, hash, large });
+export const cursorOp = (s: Source, from: number, to: number, hash: Hex | null, large: boolean, anchor?: { block: number; hash: Hex }): CursorOp =>
+  ({ o: 'c', source: s.address, kind: s.kind, from, to, hash, large, ...(anchor ? { anchor } : {}) });
