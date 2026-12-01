@@ -49,8 +49,9 @@ export {
   type ApproveOptions, type Permit2Transfer,
 } from './erc20.js';
 export {
-  usdFromVias, usdNotMeasured, MULTICALL3, USD_MAX_VIAS, USD_SNAPSHOT_TRIES,
-  type UsdValue, type UsdValueRequest, type UsdVia, type UsdLeg, type UsdRouteHop, type UsdRouteLeg, type UsdSpread, type UsdReadings, type UsdViaReading, type UsdLegReading,
+  usdFromVias, usdNotMeasured, usdReferenceSizes, planUsdReference, MULTICALL3, USD_MAX_VIAS, USD_SNAPSHOT_TRIES,
+  USD_PROBE_DIVISOR, USD_LADDER_STEP, USD_LADDER_RUNGS,
+  type UsdValue, type UsdReference, type UsdReferenceRung, type UsdRungReading, type UsdValueRequest, type UsdVia, type UsdLeg, type UsdRouteHop, type UsdRouteLeg, type UsdSpread, type UsdReadings, type UsdViaReading, type UsdLegReading,
 } from './usd.js';
 export {
   crossChainPrice, crossChainAverage, aggregateQuotedPrices, quotedUnitPriceUsd, formatQuotedUsd, wholeToBase, impactKindMeasured, USD_E18,

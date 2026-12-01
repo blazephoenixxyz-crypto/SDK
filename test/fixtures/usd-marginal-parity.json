@@ -1,0 +1,1114 @@
+{
+ "about": "USD marginal parity vector: the same readings must give the same marginal price, marginal USD and impact in the SDK, the API and the Hermes plugin. Integers are decimal strings; marginalPriceE18 is USD per whole token x 1e18; impactBps is signed and truncated toward zero.",
+ "constants": {
+  "probeDivisor": "10000",
+  "ladderStep": "1000",
+  "ladderRungs": 4
+ },
+ "cases": [
+  {
+   "name": "normal: 1 WETH",
+   "readings": {
+    "chainId": 8453,
+    "dollarToken": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+    "dollarDecimals": 6,
+    "token": "0x4200000000000000000000000000000000000006",
+    "amountIn": "1000000000000000000",
+    "tokenDecimals": 18,
+    "vias": [
+     {
+      "path": [
+       "0x4200000000000000000000000000000000000006",
+       "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+      ],
+      "legs": [
+       {
+        "tokenIn": "0x4200000000000000000000000000000000000006",
+        "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        "amountIn": "1000000000000000000",
+        "netOut": "1643301971",
+        "hops": 1
+       }
+      ]
+     }
+    ],
+    "reference": [
+     {
+      "amountIn": "100000000000000",
+      "vias": [
+       {
+        "path": [
+         "0x4200000000000000000000000000000000000006",
+         "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+        ],
+        "legs": [
+         {
+          "tokenIn": "0x4200000000000000000000000000000000000006",
+          "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+          "amountIn": "100000000000000",
+          "netOut": "164457",
+          "hops": 1
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "amountIn": "100000000000000000",
+      "vias": [
+       {
+        "path": [
+         "0x4200000000000000000000000000000000000006",
+         "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+        ],
+        "legs": [
+         {
+          "tokenIn": "0x4200000000000000000000000000000000000006",
+          "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+          "amountIn": "100000000000000000",
+          "netOut": "164456790",
+          "hops": 1
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "amountIn": "1000000000000000000",
+      "vias": [
+       {
+        "path": [
+         "0x4200000000000000000000000000000000000006",
+         "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+        ],
+        "legs": [
+         {
+          "tokenIn": "0x4200000000000000000000000000000000000006",
+          "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+          "amountIn": "1000000000000000000",
+          "netOut": "1643301971",
+          "hops": 1
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "expect": {
+    "usdValue": "1643301971",
+    "chosen": 0,
+    "final": true,
+    "marginalPriceE18": "1644570000000000000000",
+    "marginalUsdValue": "1644570000",
+    "impactBps": 7
+   }
+  },
+  {
+   "name": "huge: 1M WETH, exit value far below marginal (killer of marginal := usdValue/amountIn)",
+   "readings": {
+    "chainId": 8453,
+    "dollarToken": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+    "dollarDecimals": 6,
+    "token": "0x4200000000000000000000000000000000000006",
+    "amountIn": "1000000000000000000000000",
+    "tokenDecimals": 18,
+    "vias": [
+     {
+      "path": [
+       "0x4200000000000000000000000000000000000006",
+       "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+      ],
+      "legs": [
+       {
+        "tokenIn": "0x4200000000000000000000000000000000000006",
+        "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        "amountIn": "1000000000000000000000000",
+        "netOut": "8303763558656",
+        "hops": 1
+       }
+      ]
+     }
+    ],
+    "reference": [
+     {
+      "amountIn": "100000000000000",
+      "vias": [
+       {
+        "path": [
+         "0x4200000000000000000000000000000000000006",
+         "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+        ],
+        "legs": [
+         {
+          "tokenIn": "0x4200000000000000000000000000000000000006",
+          "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+          "amountIn": "100000000000000",
+          "netOut": "164457",
+          "hops": 1
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "amountIn": "100000000000000000",
+      "vias": [
+       {
+        "path": [
+         "0x4200000000000000000000000000000000000006",
+         "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+        ],
+        "legs": [
+         {
+          "tokenIn": "0x4200000000000000000000000000000000000006",
+          "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+          "amountIn": "100000000000000000",
+          "netOut": "164456790",
+          "hops": 1
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "amountIn": "100000000000000000000",
+      "vias": [
+       {
+        "path": [
+         "0x4200000000000000000000000000000000000006",
+         "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+        ],
+        "legs": [
+         {
+          "tokenIn": "0x4200000000000000000000000000000000000006",
+          "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+          "amountIn": "100000000000000000000",
+          "netOut": "164327600000",
+          "hops": 1
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "amountIn": "100000000000000000000000",
+      "vias": [
+       {
+        "path": [
+         "0x4200000000000000000000000000000000000006",
+         "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+        ],
+        "legs": [
+         {
+          "tokenIn": "0x4200000000000000000000000000000000000006",
+          "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+          "amountIn": "100000000000000000000000",
+          "netOut": "1424000000000",
+          "hops": 1
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "expect": {
+    "usdValue": "8303763558656",
+    "chosen": 0,
+    "final": true,
+    "marginalPriceE18": "1644570000000000000000",
+    "marginalUsdValue": "1644570000000000",
+    "impactBps": 9949
+   }
+  },
+  {
+   "name": "one base unit of an 18-decimal token: reference capped at the amount, reads 0, not measured",
+   "readings": {
+    "chainId": 8453,
+    "dollarToken": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+    "dollarDecimals": 6,
+    "token": "0x4200000000000000000000000000000000000006",
+    "amountIn": "1",
+    "tokenDecimals": 18,
+    "vias": [
+     {
+      "path": [
+       "0x4200000000000000000000000000000000000006",
+       "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+      ],
+      "legs": [
+       {
+        "tokenIn": "0x4200000000000000000000000000000000000006",
+        "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        "amountIn": "1",
+        "netOut": "0",
+        "hops": 1
+       }
+      ]
+     }
+    ],
+    "reference": [
+     {
+      "amountIn": "1",
+      "vias": [
+       {
+        "path": [
+         "0x4200000000000000000000000000000000000006",
+         "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+        ],
+        "legs": [
+         {
+          "tokenIn": "0x4200000000000000000000000000000000000006",
+          "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+          "amountIn": "1",
+          "netOut": "0",
+          "hops": 1
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "expect": {
+    "usdValue": null,
+    "chosen": null,
+    "final": false,
+    "marginalPriceE18": null,
+    "marginalUsdValue": null,
+    "impactBps": null
+   }
+  },
+  {
+   "name": "one base unit of a 6-decimal token: reference capped at the amount, impact 0",
+   "readings": {
+    "chainId": 8453,
+    "dollarToken": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+    "dollarDecimals": 6,
+    "token": "0x00000000000000000000000000000000000000a6",
+    "amountIn": "1",
+    "tokenDecimals": 6,
+    "vias": [
+     {
+      "path": [
+       "0x00000000000000000000000000000000000000a6",
+       "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+      ],
+      "legs": [
+       {
+        "tokenIn": "0x00000000000000000000000000000000000000a6",
+        "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        "amountIn": "1",
+        "netOut": "1644",
+        "hops": 1
+       }
+      ]
+     },
+     {
+      "path": [
+       "0x00000000000000000000000000000000000000a6",
+       "0x4200000000000000000000000000000000000006",
+       "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+      ],
+      "legs": [
+       {
+        "tokenIn": "0x00000000000000000000000000000000000000a6",
+        "tokenOut": "0x4200000000000000000000000000000000000006",
+        "amountIn": "1",
+        "netOut": "1000000000000",
+        "hops": 1
+       },
+       {
+        "tokenIn": "0x4200000000000000000000000000000000000006",
+        "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        "amountIn": "1000000000000000000",
+        "netOut": "1644570000",
+        "hops": 1
+       }
+      ]
+     }
+    ],
+    "reference": [
+     {
+      "amountIn": "1",
+      "vias": [
+       {
+        "path": [
+         "0x00000000000000000000000000000000000000a6",
+         "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+        ],
+        "legs": [
+         {
+          "tokenIn": "0x00000000000000000000000000000000000000a6",
+          "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+          "amountIn": "1",
+          "netOut": "1644",
+          "hops": 1
+         }
+        ]
+       },
+       {
+        "path": [
+         "0x00000000000000000000000000000000000000a6",
+         "0x4200000000000000000000000000000000000006",
+         "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+        ],
+        "legs": [
+         {
+          "tokenIn": "0x00000000000000000000000000000000000000a6",
+          "tokenOut": "0x4200000000000000000000000000000000000006",
+          "amountIn": "1",
+          "netOut": "1000000000000",
+          "hops": 1
+         },
+         {
+          "tokenIn": "0x4200000000000000000000000000000000000006",
+          "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+          "amountIn": "1000000000000000000",
+          "netOut": "1644570000",
+          "hops": 1
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "expect": {
+    "usdValue": "1644",
+    "chosen": 0,
+    "final": true,
+    "marginalPriceE18": "1644000000000000000000",
+    "marginalUsdValue": "1644",
+    "impactBps": 0
+   }
+  },
+  {
+   "name": "no price: every via reverts",
+   "readings": {
+    "chainId": 8453,
+    "dollarToken": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+    "dollarDecimals": 6,
+    "token": "0x00000000000000000000000000000000000000aa",
+    "amountIn": "1000000000000000000",
+    "tokenDecimals": 18,
+    "vias": [
+     {
+      "path": [
+       "0x00000000000000000000000000000000000000aa",
+       "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+      ],
+      "legs": [
+       {
+        "tokenIn": "0x00000000000000000000000000000000000000aa",
+        "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        "amountIn": "1000000000000000000",
+        "error": "SolverE(5)"
+       }
+      ]
+     },
+     {
+      "path": [
+       "0x00000000000000000000000000000000000000aa",
+       "0x4200000000000000000000000000000000000006",
+       "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+      ],
+      "legs": [
+       {
+        "tokenIn": "0x00000000000000000000000000000000000000aa",
+        "tokenOut": "0x4200000000000000000000000000000000000006",
+        "amountIn": "1000000000000000000",
+        "error": "SolverE(5)"
+       },
+       {
+        "tokenIn": "0x4200000000000000000000000000000000000006",
+        "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        "amountIn": "1000000000000000000",
+        "netOut": "1644570000",
+        "hops": 1
+       }
+      ]
+     }
+    ],
+    "reference": [
+     {
+      "amountIn": "100000000000000",
+      "vias": [
+       {
+        "path": [
+         "0x00000000000000000000000000000000000000aa",
+         "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+        ],
+        "legs": [
+         {
+          "tokenIn": "0x00000000000000000000000000000000000000aa",
+          "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+          "amountIn": "100000000000000",
+          "error": "SolverE(5)"
+         }
+        ]
+       },
+       {
+        "path": [
+         "0x00000000000000000000000000000000000000aa",
+         "0x4200000000000000000000000000000000000006",
+         "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+        ],
+        "legs": [
+         {
+          "tokenIn": "0x00000000000000000000000000000000000000aa",
+          "tokenOut": "0x4200000000000000000000000000000000000006",
+          "amountIn": "100000000000000",
+          "error": "SolverE(5)"
+         },
+         {
+          "tokenIn": "0x4200000000000000000000000000000000000006",
+          "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+          "amountIn": "1000000000000000000",
+          "netOut": "1644570000",
+          "hops": 1
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "amountIn": "100000000000000000",
+      "vias": [
+       {
+        "path": [
+         "0x00000000000000000000000000000000000000aa",
+         "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+        ],
+        "legs": [
+         {
+          "tokenIn": "0x00000000000000000000000000000000000000aa",
+          "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+          "amountIn": "100000000000000000",
+          "error": "SolverE(5)"
+         }
+        ]
+       },
+       {
+        "path": [
+         "0x00000000000000000000000000000000000000aa",
+         "0x4200000000000000000000000000000000000006",
+         "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+        ],
+        "legs": [
+         {
+          "tokenIn": "0x00000000000000000000000000000000000000aa",
+          "tokenOut": "0x4200000000000000000000000000000000000006",
+          "amountIn": "100000000000000000",
+          "error": "SolverE(5)"
+         },
+         {
+          "tokenIn": "0x4200000000000000000000000000000000000006",
+          "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+          "amountIn": "1000000000000000000",
+          "netOut": "1644570000",
+          "hops": 1
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "amountIn": "1000000000000000000",
+      "vias": [
+       {
+        "path": [
+         "0x00000000000000000000000000000000000000aa",
+         "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+        ],
+        "legs": [
+         {
+          "tokenIn": "0x00000000000000000000000000000000000000aa",
+          "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+          "amountIn": "1000000000000000000",
+          "error": "SolverE(5)"
+         }
+        ]
+       },
+       {
+        "path": [
+         "0x00000000000000000000000000000000000000aa",
+         "0x4200000000000000000000000000000000000006",
+         "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+        ],
+        "legs": [
+         {
+          "tokenIn": "0x00000000000000000000000000000000000000aa",
+          "tokenOut": "0x4200000000000000000000000000000000000006",
+          "amountIn": "1000000000000000000",
+          "error": "SolverE(5)"
+         },
+         {
+          "tokenIn": "0x4200000000000000000000000000000000000006",
+          "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+          "amountIn": "1000000000000000000",
+          "netOut": "1644570000",
+          "hops": 1
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "expect": {
+    "usdValue": null,
+    "chosen": null,
+    "final": false,
+    "marginalPriceE18": null,
+    "marginalUsdValue": null,
+    "impactBps": null
+   }
+  },
+  {
+   "name": "ladder: rungs 0-1 below STEP, rung 2 final, min over direct and via WETH",
+   "readings": {
+    "chainId": 8453,
+    "dollarToken": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+    "dollarDecimals": 6,
+    "token": "0x00000000000000000000000000000000000000aa",
+    "amountIn": "1000000000000000000000000",
+    "tokenDecimals": 18,
+    "vias": [
+     {
+      "path": [
+       "0x00000000000000000000000000000000000000aa",
+       "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+      ],
+      "legs": [
+       {
+        "tokenIn": "0x00000000000000000000000000000000000000aa",
+        "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        "amountIn": "1000000000000000000000000",
+        "netOut": "2921477321",
+        "hops": 1
+       }
+      ]
+     },
+     {
+      "path": [
+       "0x00000000000000000000000000000000000000aa",
+       "0x4200000000000000000000000000000000000006",
+       "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+      ],
+      "legs": [
+       {
+        "tokenIn": "0x00000000000000000000000000000000000000aa",
+        "tokenOut": "0x4200000000000000000000000000000000000006",
+        "amountIn": "1000000000000000000000000",
+        "netOut": "1800000000000000000",
+        "hops": 1
+       },
+       {
+        "tokenIn": "0x4200000000000000000000000000000000000006",
+        "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        "amountIn": "1000000000000000000",
+        "netOut": "1644570000",
+        "hops": 1
+       }
+      ]
+     }
+    ],
+    "reference": [
+     {
+      "amountIn": "100000000000000",
+      "vias": [
+       {
+        "path": [
+         "0x00000000000000000000000000000000000000aa",
+         "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+        ],
+        "legs": [
+         {
+          "tokenIn": "0x00000000000000000000000000000000000000aa",
+          "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+          "amountIn": "100000000000000",
+          "netOut": "0",
+          "hops": 1
+         }
+        ]
+       },
+       {
+        "path": [
+         "0x00000000000000000000000000000000000000aa",
+         "0x4200000000000000000000000000000000000006",
+         "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+        ],
+        "legs": [
+         {
+          "tokenIn": "0x00000000000000000000000000000000000000aa",
+          "tokenOut": "0x4200000000000000000000000000000000000006",
+          "amountIn": "100000000000000",
+          "netOut": "182",
+          "hops": 1
+         },
+         {
+          "tokenIn": "0x4200000000000000000000000000000000000006",
+          "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+          "amountIn": "1000000000000000000",
+          "netOut": "1644570000",
+          "hops": 1
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "amountIn": "100000000000000000",
+      "vias": [
+       {
+        "path": [
+         "0x00000000000000000000000000000000000000aa",
+         "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+        ],
+        "legs": [
+         {
+          "tokenIn": "0x00000000000000000000000000000000000000aa",
+          "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+          "amountIn": "100000000000000000",
+          "netOut": "300",
+          "hops": 1
+         }
+        ]
+       },
+       {
+        "path": [
+         "0x00000000000000000000000000000000000000aa",
+         "0x4200000000000000000000000000000000000006",
+         "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+        ],
+        "legs": [
+         {
+          "tokenIn": "0x00000000000000000000000000000000000000aa",
+          "tokenOut": "0x4200000000000000000000000000000000000006",
+          "amountIn": "100000000000000000",
+          "netOut": "182600000000",
+          "hops": 1
+         },
+         {
+          "tokenIn": "0x4200000000000000000000000000000000000006",
+          "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+          "amountIn": "1000000000000000000",
+          "netOut": "1644570000",
+          "hops": 1
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "amountIn": "100000000000000000000",
+      "vias": [
+       {
+        "path": [
+         "0x00000000000000000000000000000000000000aa",
+         "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+        ],
+        "legs": [
+         {
+          "tokenIn": "0x00000000000000000000000000000000000000aa",
+          "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+          "amountIn": "100000000000000000000",
+          "netOut": "300164",
+          "hops": 1
+         }
+        ]
+       },
+       {
+        "path": [
+         "0x00000000000000000000000000000000000000aa",
+         "0x4200000000000000000000000000000000000006",
+         "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+        ],
+        "legs": [
+         {
+          "tokenIn": "0x00000000000000000000000000000000000000aa",
+          "tokenOut": "0x4200000000000000000000000000000000000006",
+          "amountIn": "100000000000000000000",
+          "netOut": "182600000000000",
+          "hops": 1
+         },
+         {
+          "tokenIn": "0x4200000000000000000000000000000000000006",
+          "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+          "amountIn": "1000000000000000000",
+          "netOut": "1644570000",
+          "hops": 1
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "amountIn": "100000000000000000000000",
+      "vias": [
+       {
+        "path": [
+         "0x00000000000000000000000000000000000000aa",
+         "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+        ],
+        "legs": [
+         {
+          "tokenIn": "0x00000000000000000000000000000000000000aa",
+          "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+          "amountIn": "100000000000000000000000",
+          "netOut": "300100000",
+          "hops": 1
+         }
+        ]
+       },
+       {
+        "path": [
+         "0x00000000000000000000000000000000000000aa",
+         "0x4200000000000000000000000000000000000006",
+         "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+        ],
+        "legs": [
+         {
+          "tokenIn": "0x00000000000000000000000000000000000000aa",
+          "tokenOut": "0x4200000000000000000000000000000000000006",
+          "amountIn": "100000000000000000000000",
+          "netOut": "182500000000000000",
+          "hops": 1
+         },
+         {
+          "tokenIn": "0x4200000000000000000000000000000000000006",
+          "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+          "amountIn": "1000000000000000000",
+          "netOut": "1644570000",
+          "hops": 1
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "expect": {
+    "usdValue": "2921477321",
+    "chosen": 2,
+    "final": true,
+    "marginalPriceE18": "3001640000000000",
+    "marginalUsdValue": "3001640000",
+    "impactBps": 267
+   }
+  },
+  {
+   "name": "no final rung: highest measured rung, final false",
+   "readings": {
+    "chainId": 8453,
+    "dollarToken": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+    "dollarDecimals": 6,
+    "token": "0x00000000000000000000000000000000000000aa",
+    "amountIn": "1000000000000000000000000",
+    "tokenDecimals": 18,
+    "vias": [
+     {
+      "path": [
+       "0x00000000000000000000000000000000000000aa",
+       "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+      ],
+      "legs": [
+       {
+        "tokenIn": "0x00000000000000000000000000000000000000aa",
+        "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        "amountIn": "1000000000000000000000000",
+        "netOut": "900",
+        "hops": 1
+       }
+      ]
+     }
+    ],
+    "reference": [
+     {
+      "amountIn": "100000000000000",
+      "vias": [
+       {
+        "path": [
+         "0x00000000000000000000000000000000000000aa",
+         "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+        ],
+        "legs": [
+         {
+          "tokenIn": "0x00000000000000000000000000000000000000aa",
+          "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+          "amountIn": "100000000000000",
+          "netOut": "0",
+          "hops": 1
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "amountIn": "100000000000000000",
+      "vias": [
+       {
+        "path": [
+         "0x00000000000000000000000000000000000000aa",
+         "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+        ],
+        "legs": [
+         {
+          "tokenIn": "0x00000000000000000000000000000000000000aa",
+          "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+          "amountIn": "100000000000000000",
+          "netOut": "0",
+          "hops": 1
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "amountIn": "100000000000000000000",
+      "vias": [
+       {
+        "path": [
+         "0x00000000000000000000000000000000000000aa",
+         "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+        ],
+        "legs": [
+         {
+          "tokenIn": "0x00000000000000000000000000000000000000aa",
+          "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+          "amountIn": "100000000000000000000",
+          "netOut": "1",
+          "hops": 1
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "amountIn": "100000000000000000000000",
+      "vias": [
+       {
+        "path": [
+         "0x00000000000000000000000000000000000000aa",
+         "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+        ],
+        "legs": [
+         {
+          "tokenIn": "0x00000000000000000000000000000000000000aa",
+          "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+          "amountIn": "100000000000000000000000",
+          "netOut": "900",
+          "hops": 1
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "expect": {
+    "usdValue": "900",
+    "chosen": 3,
+    "final": false,
+    "marginalPriceE18": "9000000000",
+    "marginalUsdValue": "9000",
+    "impactBps": 9000
+   }
+  },
+  {
+   "name": "negative impact truncates toward zero",
+   "readings": {
+    "chainId": 8453,
+    "dollarToken": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+    "dollarDecimals": 6,
+    "token": "0x4200000000000000000000000000000000000006",
+    "amountIn": "1000000000000000000",
+    "tokenDecimals": 18,
+    "vias": [
+     {
+      "path": [
+       "0x4200000000000000000000000000000000000006",
+       "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+      ],
+      "legs": [
+       {
+        "tokenIn": "0x4200000000000000000000000000000000000006",
+        "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        "amountIn": "1000000000000000000",
+        "netOut": "1650000000",
+        "hops": 1
+       }
+      ]
+     }
+    ],
+    "reference": [
+     {
+      "amountIn": "100000000000000",
+      "vias": [
+       {
+        "path": [
+         "0x4200000000000000000000000000000000000006",
+         "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+        ],
+        "legs": [
+         {
+          "tokenIn": "0x4200000000000000000000000000000000000006",
+          "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+          "amountIn": "100000000000000",
+          "netOut": "164457",
+          "hops": 1
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "amountIn": "100000000000000000",
+      "vias": [
+       {
+        "path": [
+         "0x4200000000000000000000000000000000000006",
+         "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+        ],
+        "legs": [
+         {
+          "tokenIn": "0x4200000000000000000000000000000000000006",
+          "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+          "amountIn": "100000000000000000",
+          "netOut": "164456790",
+          "hops": 1
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "amountIn": "1000000000000000000",
+      "vias": [
+       {
+        "path": [
+         "0x4200000000000000000000000000000000000006",
+         "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+        ],
+        "legs": [
+         {
+          "tokenIn": "0x4200000000000000000000000000000000000006",
+          "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+          "amountIn": "1000000000000000000",
+          "netOut": "1650000000",
+          "hops": 1
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "expect": {
+    "usdValue": "1650000000",
+    "chosen": 0,
+    "final": true,
+    "marginalPriceE18": "1644570000000000000000",
+    "marginalUsdValue": "1644570000",
+    "impactBps": -33
+   }
+  },
+  {
+   "name": "decimals unknown: value measured, marginal not measured",
+   "readings": {
+    "chainId": 8453,
+    "dollarToken": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+    "dollarDecimals": 6,
+    "token": "0x00000000000000000000000000000000000000aa",
+    "amountIn": "1000000000000000000",
+    "tokenDecimals": null,
+    "vias": [
+     {
+      "path": [
+       "0x00000000000000000000000000000000000000aa",
+       "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+      ],
+      "legs": [
+       {
+        "tokenIn": "0x00000000000000000000000000000000000000aa",
+        "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        "amountIn": "1000000000000000000",
+        "netOut": "2000000",
+        "hops": 1
+       }
+      ]
+     }
+    ],
+    "reference": []
+   },
+   "expect": {
+    "usdValue": "2000000",
+    "chosen": null,
+    "final": false,
+    "marginalPriceE18": null,
+    "marginalUsdValue": null,
+    "impactBps": null
+   }
+  },
+  {
+   "name": "reference sizes that are not the derived ones: not measured",
+   "readings": {
+    "chainId": 8453,
+    "dollarToken": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+    "dollarDecimals": 6,
+    "token": "0x4200000000000000000000000000000000000006",
+    "amountIn": "1000000000000000000",
+    "tokenDecimals": 18,
+    "vias": [
+     {
+      "path": [
+       "0x4200000000000000000000000000000000000006",
+       "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+      ],
+      "legs": [
+       {
+        "tokenIn": "0x4200000000000000000000000000000000000006",
+        "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        "amountIn": "1000000000000000000",
+        "netOut": "1643301971",
+        "hops": 1
+       }
+      ]
+     }
+    ],
+    "reference": [
+     {
+      "amountIn": "1000000000000000",
+      "vias": [
+       {
+        "path": [
+         "0x4200000000000000000000000000000000000006",
+         "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+        ],
+        "legs": [
+         {
+          "tokenIn": "0x4200000000000000000000000000000000000006",
+          "tokenOut": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+          "amountIn": "1000000000000000",
+          "netOut": "1644570",
+          "hops": 1
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "expect": {
+    "usdValue": "1643301971",
+    "chosen": null,
+    "final": false,
+    "marginalPriceE18": null,
+    "marginalUsdValue": null,
+    "impactBps": null
+   }
+  }
+ ]
+}

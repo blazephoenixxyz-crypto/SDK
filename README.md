@@ -191,7 +191,7 @@ guesses a token from a ticker.
 ```ts
 const v = await blaze.usdValue({ chain: 'base', token: '0x…', amountIn: 10n ** 18n });
 // v.label 'USD (via USDC)', v.usdValue (dollar-token base units), v.usd, v.unitPrice, v.vias, v.spread,
-// v.blockNumber, v.rpc.requests (1 to 4)
+// v.marginalUsdValue, v.marginalUsd, v.impactBps, v.reference, v.blockNumber, v.rpc.requests (1 to 4)
 ```
 
 The USD value of an amount, read on the Quoter only: no oracle, no price API. The dollar token
@@ -205,6 +205,15 @@ The USD value of an amount, read on the Quoter only: no oracle, no price API. Th
   carries the impact at `refX`, not at the amount the first leg delivered; `scaledFrom` shows `refX`.
 - **The value is the minimum** over the vias that measured something. `spread` (min, max, diff,
   bps) shows how far they are apart; there is no threshold and no verdict.
+- **Marginal price and impact.** `usdValue` is what the amount itself fetches (its exit value).
+  `unitPrice` (= `marginalUnitPrice`) is the price per whole token at a small reference size, not
+  `usdValue / amountIn`: a ladder of 1/10,000 of one token times 1,000^r (r = 0..3, capped at the
+  amount), read on the direct and the via-WETH legs in the same block; the first rung worth at least
+  1,000 dollar base units is used, else the highest that measured. `marginalUsdValue` is the amount
+  at that price, and `impactBps` = 1 − usdValue / marginalUsdValue (signed, truncated; both sides
+  are after the same fee, so the fee is not subtracted). The ladder needs the token's decimals, so
+  every token other than the dollar token takes two eth_calls. Without a reference reading these
+  fields are `'not measured'` / `null`, never 0.
 - **"not measured", never 0.** A via whose call reverts, whose route has 0 hops or whose `netOut` is 0
   measured nothing. If no via measured, `usdValue` is `null` and `usd` is `'not measured'`.
 - **One block, pinned by hash.** The client reads the block header (`eth_getBlockByNumber`, `latest`
