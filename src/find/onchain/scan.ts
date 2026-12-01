@@ -85,6 +85,10 @@ export async function getLogs(m: Meter, rpc: ChainRpc, sources: readonly Source[
     const b = blockOf(l?.blockNumber);
     if (b === null || b < lo || b > hi) throw new Error(`eth_getLogs: a log at block ${String(l?.blockNumber)} outside [${lo}, ${hi}]`);
     if (!want.has(String(l.address).toLowerCase()) || !t0.has(String(l.topics?.[0]).toLowerCase() as Hex)) throw new Error('eth_getLogs: a log of an address or event not asked for');
+    // The log index is part of a log's identity in the store (two Factory_ logs of one block): a missing or invalid one is
+    // an error (split and retried), never index 0. An explicit 0 is valid.
+    const li = l.logIndex;
+    if (!(typeof li === 'number' ? Number.isSafeInteger(li) && li >= 0 : typeof li === 'string' && /^0x[0-9a-f]+$/i.test(li))) throw new Error(`eth_getLogs: a log at block ${b} without a valid logIndex`);
   }
   return (r as RawLog[]).filter((l) => l.removed !== true);
 }

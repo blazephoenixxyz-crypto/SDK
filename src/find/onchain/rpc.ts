@@ -62,7 +62,8 @@ export interface Target { head: number; target: number; hash: Hex; timestamp: nu
 export async function resolveTarget(m: Meter, rpc: ChainRpc, confirmations: number): Promise<Target> {
   const headHex = await m.call<string>(rpc, 'eth_blockNumber', []);
   const head = parseInt(String(headHex), 16);
-  if (!Number.isSafeInteger(head) || head < 0) throw new Error(`eth_blockNumber: not a block number (${String(headHex).slice(0, 40)})`);
+  // Scrubbed whole, then cut: a cut before a URL's '@' would leave its userinfo where the host is read.
+  if (!Number.isSafeInteger(head) || head < 0) throw new Error(`eth_blockNumber: not a block number (${scrubUrls(String(headHex)).slice(0, 40)})`);
   let fin: BlockRef | null = null;
   try { fin = await getBlock(m, rpc, 'finalized'); } catch (e) { if (e instanceof MeterStop) throw e; fin = null; }
   if (fin && fin.number <= head) return { head, target: fin.number, hash: fin.hash, timestamp: fin.timestamp, by: 'finalized', confirmations, unindexedTail: head - fin.number };
