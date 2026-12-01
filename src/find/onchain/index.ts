@@ -324,7 +324,12 @@ async function body(c: Ctx, hub: Address, t: Target, layer2: boolean) {
   };
   const was = new Set(prevRun?.rescanned ?? []);
   const suspect = [...st.cursors.values()].filter((k) => !done.has(lc(k.source)) && !was.has(lc(k.source)) && missed(k));
-  const carried = [...was].filter((a) => { const k = st.cursors.get(a); return !!k && !done.has(a) && (missed(k) || !(k.from === 0 && k.to === prevRun?.target)); });
+  // A mark goes only when a measured counter matches the whole range: a run that read no number for the source measured nothing.
+  const matched = (k: Cursor): boolean => {
+    const n = prevRun?.counters[lc(k.source)];
+    return !!prevRun && k.from === 0 && k.to === prevRun.target && typeof n === 'number' && k.logs === n;
+  };
+  const carried = [...was].filter((a) => { const k = st.cursors.get(a); return !!k && !done.has(a) && !matched(k); });
   runOp.rescanned = [...suspect.map((k) => lc(k.source)), ...carried];
   await append(c, [runOp, ...suspect.flatMap((k): IndexOp[] => [{ o: 'd', source: k.source, after: -1 }, cursorOp({ address: k.source, kind: k.kind }, t.target + 1, t.target, t.hash, false)])]);
   await append(c, relisted.flatMap((s): IndexOp[] => [{ o: 'd', source: s.address, after: -1 }, cursorOp(s, t.target + 1, t.target, t.hash, false)]));

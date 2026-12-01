@@ -1307,3 +1307,41 @@ test('[vector] a factory walked down to the target in a run stopped before the p
   const d3 = await updateIndex({ chainId: CHAIN, rpc, store, hub: HUB });
   assert.deepEqual([d3.complete, cov(d3, F4)?.complete, c.calls.slice(n).filter((x) => x.method === 'eth_getLogs').length], [true, true, 0]);
 });
+
+// ---- Review round 4 (CodeRabbit, PR #32) ----
+
+// Mutant: index.ts step 5 `carried` keeps a mark only while `missed(k)` or the range is not whole (the mark goes whenever the last run
+// measured no counter) -> a run whose counter read reverts drops the mark one run later: that run does not name the source, and the run
+// after it scans the range from block 0 a second time.
+// Mutant: `carried` keeps every mark (`!matched(k)` dropped) -> a counter that matches the whole range again never lifts it (run 7 still marked).
+test('[vector] a run whose counter read does not answer a number keeps the inconsistent-source mark: no second scan from block 0', async () => {
+  const logs = [v2Log(F2, tk(1), tk(2), pair(1), 100), v2Log(F2, tk(3), tk(4), pair(2), 500), v2Log(F2, tk(5), tk(6), pair(3), 800)];
+  const c = chain({ logs, counters: { [F2]: 3 } });
+  const store = new MemoryStore();
+  c.o.answer = (_lo, _hi, out) => out.filter((l) => (l as { blockNumber: string }).blockNumber !== '0x1f4'); // block 500 is never answered
+  let asked: number[] = [];
+  const rpc = via(c, (method, params) => { if (method === 'eth_getLogs') asked.push(Number.parseInt((params[0] as { fromBlock: string }).fromBlock, 16)); });
+  const run = async () => { asked = []; return updateIndex({ chainId: CHAIN, rpc, store, hub: HUB }); };
+  const inconsistent = (d: Discovery) => (d.run?.errors ?? []).filter((e) => e.startsWith('inconsistent source')).length;
+  const marks = async () => (await store.load(CHAIN)).filter((x) => x.o === 'r').map((x) => (x as { rescanned?: string[] }).rescanned);
+  await run();
+  const d2 = await run();
+  assert.deepEqual([Math.min(...asked), inconsistent(d2)], [0, 1], 'run 2 scans anew once and names the source');
+  // Run 3: the counter reverts (no number measured): nothing says the count matches now.
+  c.o.counters = { [F2]: 'revert' };
+  const d3 = await run();
+  assert.deepEqual([asked.length, cov(d3, F2)?.counter, cov(d3, F2)?.complete], [0, null, false]);
+  // Run 4: the counter answers 3 again: the source is still marked, and named.
+  c.o.counters = { [F2]: 3 };
+  const d4 = await run();
+  assert.deepEqual([asked.length, inconsistent(d4), cov(d4, F2)?.logs], [0, 1, 2], `run 4 asked ${asked}`);
+  // Run 5: no second scan from block 0.
+  const d5 = await run();
+  assert.deepEqual([asked.length, inconsistent(d5)], [0, 1], `run 5 asked ${asked}`);
+  // Runs 6 and 7: a measured counter that matches the whole range (2) lifts the mark, one run after it is read.
+  c.o.counters = { [F2]: 2 };
+  await run();
+  const d7 = await run();
+  assert.deepEqual([asked.length, inconsistent(d7), cov(d7, F2)?.complete], [0, 0, true]);
+  assert.deepEqual(await marks(), [[], [lc(F2)], [lc(F2)], [lc(F2)], [lc(F2)], [lc(F2)], []]);
+});
