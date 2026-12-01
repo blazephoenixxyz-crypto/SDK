@@ -8,7 +8,7 @@
 // Fresh MemoryStore per test, explicit hub, no network. Each test names the mutant that turns it red.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { decodeFunctionData, getAddress, parseAbi, type Address, type Hex } from 'viem';
@@ -712,9 +712,10 @@ test('[vector] reorg under the tip: token text read in the rolled-back range is 
 
 // Mutant: index.ts `const now = c.logsRead ? (await getBlock(c.m, c.rpc, t.target))?.hash ?? null : t.hash;` -> `const now = t.hash;`
 // -> the venue read on branch b stays under branch a's hash: the next run's tip check passes and keeps it searchable.
-// Mutant: index.ts discovery `const anchored = valid && k!.hash !== null && k!.kind === kind` -> `const anchored = valid && k!.kind === kind` -> the run
+// Mutant: index.ts discovery `valid && k!.hash !== null && !k!.anchor` -> `valid && !k!.anchor` -> the run
 // and indexStatus after the moved hash say complete: true (the cursors count and span match) until the next run.
-// Mutant: index.ts walk down `{ c.logsRead = true; return getLogs(` -> `{ return getLogs(` -> a first run (walks down only) is not checked.
+// Mutant: index.ts walk down `fetch: (lo, hi) => { c.logsRead = true; return getLogs(c.m, c.rpc, [s], lo, hi); },` -> `fetch: (lo, hi) => { return getLogs(c.m, c.rpc, [s], lo, hi); },`
+// -> a first run (walks down only) is not checked.
 test('[vector] the target\'s hash moves while the logs are read: the tips lose their hash and the next run scans the range again', async () => {
   const logs = [v2Log(F2, tk(1), tk(2), pair(1), 300)];
   const c = chain({ logs, counters: { [F2]: 1 } });
@@ -857,8 +858,8 @@ test('[vector] finalized lowered below a stored tip that keeps its hash: text re
   assert.deepEqual(await searchIndex({ chainId: CHAIN, store }, 'old3'), []);
 });
 
-// Mutant: index.ts step 1 `if (await anchoredByRun(cur)) continue;` -> removed -> every run rolls the unanchored tip 964 back to 900 and
-// walks [901, 964] again: F2 never passes 964 and the index never completes.
+// Mutant: index.ts step 1 `if (tips.get(cur.anchor.block) === lc(cur.anchor.hash)) {` -> `if (false) {` -> every run rolls the tip 964 (anchored to
+// block 1000, which keeps its hash) back to 900 and walks [901, 964] again: F2 never passes 964 and the index never completes.
 test('[vector] a stopped run leaves a tip without a hash below its target: with span 64 and few requests per run, repeated runs advance past it', async () => {
   const c = chain({ logs: [v2Log(F2, tk(1), tk(2), pair(1), 300), v2Log(F2, tk(3), tk(4), pair(2), 950)], counters: { [F2]: 1 } });
   const store = new MemoryStore();
@@ -880,7 +881,7 @@ test('[vector] a stopped run leaves a tip without a hash below its target: with 
   assert.equal((await searchIndex({ chainId: CHAIN, store }, tk(3))).length, 1);
 });
 
-// Mutant: index.ts anchoredByRun `=== lc(prev.hash)` -> `|| true` -> the reorged target block 1000 still counts as the run's
+// Mutant: index.ts step 1 `if (tips.get(cur.anchor.block) === lc(cur.anchor.hash)) {` -> `if (true) {` -> the reorged block 1000 still counts as the tip's
 // anchor: F2 keeps tip 964 and the venue read at 950 on the orphaned branch stays searchable and the one at 955 is never read.
 test('[vector] a stopped run leaves a tip without a hash below its target, then that target block is reorged: the tip still rolls back', async () => {
   const c = chain({ logs: [v2Log(F2, tk(1), tk(2), pair(1), 300), v2Log(F2, tk(3), tk(4), pair(2), 950)], counters: { [F2]: 1 } });
@@ -1002,7 +1003,7 @@ test('[vector] a node that keeps answering short: the range is scanned again onc
   assert.deepEqual((await store.load(CHAIN)).filter((x) => x.o === 'r').map((x) => (x as { rescanned?: string[] }).rescanned), [[], [lc(F2)], [lc(F2)], [lc(F2)], [lc(F2)]]);
 });
 
-// Mutant: index.ts discovery `const anchored = valid && k!.hash !== null && k!.kind === kind` -> `valid && k!.kind === kind`: with a factory that has no
+// Mutant: index.ts discovery `valid && k!.hash !== null && !k!.anchor` -> `valid && !k!.anchor`: with a factory that has no
 // counter (a V3 one), a venue between two tokens already read, and the Hub's own count matching, nothing else says the snapshot is unverified:
 // the run and indexStatus say complete: true over a venue read on the branch that went away.
 test('[vector] the target\'s hash moves while a counterless factory\'s logs are read: neither the run nor indexStatus says complete until a run recovers', async () => {
@@ -1143,4 +1144,147 @@ test('[vector] a node that takes no EIP-1898 blockHash: the text step stops with
     assert.equal(c.count('eth_call') - calls, 1 + 7, `run ${run}`);
   }
   assert.equal((await store.load(CHAIN)).filter((o) => o.o === 'k').length, 0);
+});
+
+const fromOf = (params: unknown[]) => parseInt((params[0] as { fromBlock: string }).fromBlock, 16);
+
+// Mutant: index.ts step 1 `if (cur.anchor) {` -> `if (false) {` (the older rules for every cursor) -> the Hub's hashless tip is above the
+// last RunOp's target, so it is rolled back 64 blocks on every run and block 965 is read again and again.
+// Mutant: index.ts walk up `|| !!cur(s)?.large, anchor))` -> `|| !!cur(s)?.large))` -> the Hub's partial range is written without an anchor: the same.
+// Mutant: index.ts step 1 `!tips.has(cur.anchor.block)) tips.set(cur.anchor.block, null);` -> `false) tips.set(0, null);` -> the anchor's block is never
+// read, no anchor ever holds: the same.
+test('[vector] a Hub walk stopped before its RunOp leaves an anchored tip: the next capped runs go on from it, no Hub range is read twice', async () => {
+  const c = chain({ logs: [v2Log(F2, tk(1), tk(2), pair(1), 300)], counters: { [F2]: 1 } });
+  const store = new MemoryStore();
+  assert.equal((await up(c, store)).complete, true);
+  c.finalized = 1200;
+  c.head = 1300;
+  // 6 requests: the head and 'finalized', the tip and anchor blocks, getCode, then one Hub getLogs of 64 blocks (two in the first run,
+  // which has no anchor to read yet). The RunOp is written only once the Hub reaches the target.
+  const hubFrom: number[] = [], tips: (number | undefined)[] = [];
+  for (let i = 0; i < 5; i++) {
+    const n = c.calls.length;
+    await up(c, store, { span: 64, maxRequests: 6 });
+    hubFrom.push(...c.calls.slice(n).filter((x) => x.method === 'eth_getLogs' && getLogsOf(x.params).includes(lc(HUB))).map((x) => fromOf(x.params)));
+    tips.push((await lastCursors(store)).get(lc(HUB))?.to);
+  }
+  assert.deepEqual(hubFrom, [901, 965, 1029, 1093, 1157]);
+  assert.deepEqual(tips, [1028, 1092, 1156, 1200, 1200]);
+  const d = await up(c, store, { span: 64 });
+  assert.deepEqual([d.complete, cov(d, HUB)?.toBlock, cov(d, F2)?.toBlock], [true, 1200, 1200]);
+});
+
+/** A store one complete run built at target 900, and a chain whose next target (1000) adds a venue on F2 at 950 whose tokens already have text. */
+async function grown(hook?: (c: FakeChain) => void) {
+  const c = chain({ logs: [v2Log(F2, tk(1), tk(2), pair(1), 300)], counters: { [F2]: 1 }, tokens: { [tk(1)]: { symbol: { string: 'AAA' } } } });
+  const store = new MemoryStore();
+  assert.equal((await up(c, store)).complete, true);
+  c.finalized = 1000;
+  c.head = 1100;
+  c.logs.push(v2Log(F2, tk(1), tk(2), pair(2), 950));
+  c.o.counters = { [F2]: 2 };
+  let fired = false;
+  const rpc = via(c, (method) => { if (hook && !fired && method === 'eth_getLogs') { fired = true; hook(c); } });
+  return { c, store, rpc };
+}
+/** The request cap at which the run stops right after its last eth_getLogs, before the post-scan hash check: measured on a twin. */
+async function capBeforeCheck(hook?: (c: FakeChain) => void, make: typeof grown = grown): Promise<number> {
+  const g = await make(hook);
+  const n = g.c.calls.length;
+  await updateIndex({ chainId: CHAIN, rpc: g.rpc, store: g.store, hub: HUB });
+  const calls = g.c.calls.slice(n);
+  const last = calls.map((x) => x.method).lastIndexOf('eth_getLogs');
+  assert.deepEqual([calls[last + 1]?.method, calls[last + 1]?.params[0]], ['eth_getBlockByNumber', '0x3e8'], 'the request after the last getLogs is the post-scan check of block 1000');
+  return last + 1;
+}
+
+// Mutant: index.ts discovery `k!.hash !== null && !k!.anchor && k!.kind === kind` -> `k!.hash !== null && k!.kind === kind` -> the run stopped
+// before its post-scan check, and indexStatus after it, say complete for logs no hash has confirmed.
+// Mutant: index.ts step 1 `if (cur.to === cur.anchor.block) fix.push(cursorOp(` -> `if (false) fix.push(cursorOp(` -> the next run, stopped
+// right after its tip check, leaves the checked range anchored: indexStatus is not complete although nothing is left to check.
+// Mutant: index.ts post-scan filter `k.anchor && k.to === t.target && k.anchor.block === t.target` -> `false`
+// -> an uncapped run never clears its own anchors and never reports complete (this test's last run, and most others).
+test('[vector] a run stopped after its last getLogs, before the post-scan hash check: neither it nor indexStatus says complete; the next run checks the hash and reads nothing again', async () => {
+  const cap = await capBeforeCheck();
+  const { c, store, rpc } = await grown();
+  const d = await updateIndex({ chainId: CHAIN, rpc, store, hub: HUB, maxRequests: cap });
+  assert.deepEqual([d.run?.stopped, d.complete, d.tokens.unread, cov(d, F2)?.toBlock, cov(d, F2)?.logs], ['requests', false, 0, 1000, 2]);
+  assert.equal((await indexStatus({ chainId: CHAIN, store })).complete, false);
+  // Next run, cut right after its tip check (the head, 'finalized', block 1000): the range is checked, nothing is read again.
+  const n = c.calls.length;
+  await updateIndex({ chainId: CHAIN, rpc, store, hub: HUB, maxRequests: 3 });
+  assert.equal((await indexStatus({ chainId: CHAIN, store })).complete, true);
+  const d3 = await updateIndex({ chainId: CHAIN, rpc, store, hub: HUB });
+  assert.deepEqual([d3.complete, d3.run?.stopped, c.calls.slice(n).filter((x) => x.method === 'eth_getLogs').length], [true, null, 0]);
+});
+
+// Mutant: index.ts step 1 `if (tips.get(cur.anchor.block) === lc(cur.anchor.hash)) {` -> `if (true) {` -> the range read on the replaced
+// branch is kept as checked: the venue at 950 stays searchable and the one at 955 is never read.
+test('[vector] a run stopped before its post-scan hash check, then the target reorged: the next run rolls the anchored range back and reads the new branch', async () => {
+  const { c, store, rpc } = await grown();
+  await updateIndex({ chainId: CHAIN, rpc, store, hub: HUB, maxRequests: await capBeforeCheck() });
+  c.reorg(940, 'b', [v2Log(F2, tk(3), tk(4), pair(3), 955)]);
+  const d = await updateIndex({ chainId: CHAIN, rpc, store, hub: HUB });
+  assert.deepEqual([d.complete, d.target?.hash, cov(d, F2)?.logs], [true, c.hashOf(1000), 2]);
+  assert.deepEqual(await searchIndex({ chainId: CHAIN, store }, tk(2)).then((m) => m[0]?.venues.map((v) => v.block)), [300]);
+  assert.deepEqual(await searchIndex({ chainId: CHAIN, store }, tk(3)).then((m) => m[0]?.venues.map((v) => v.block)), [955]);
+});
+
+/** A FileStore in the format written before cursors had an anchor: one complete run at target 1000 (no `anchor` key anywhere) as an array line,
+ *  then F2's cursor as a single-object line, cut back to a tip at 964 without a hash (a run that stopped below its target). */
+async function oldFormat(dir: string) {
+  const c = chain({ finalized: 1000, head: 1100, logs: [v2Log(F2, tk(1), tk(2), pair(1), 300), v2Log(F2, tk(3), tk(4), pair(2), 980)], counters: { [F2]: 2 } });
+  const built = new MemoryStore();
+  assert.equal((await up(c, built)).complete, true);
+  const ops = (await built.load(CHAIN)).map((op) => { if (op.o !== 'c') return op; const { anchor: _a, ...old } = op; return old; });
+  assert.ok(ops.some((op) => op.o === 'r' && op.target === 1000) && !JSON.stringify(ops).includes('anchor'));
+  const tip = { o: 'c', source: F2, kind: 0, from: 0, to: 964, hash: null, large: false };
+  await writeFile(join(dir, `${CHAIN}.jsonl`), `${JSON.stringify(ops)}\n${JSON.stringify(tip)}\n`);
+  return c;
+}
+
+// Mutant: index.ts step 1 `if (await anchoredByRun(cur)) continue;` -> removed -> the old record's tip 964 is rolled back to 900 and F2
+// walks [901, 1000] again.
+// Mutant: index.ts anchoredByRun `=== lc(prev.hash)` -> `|| true` -> after the reorg of block 1000 the old tip is still taken as anchored:
+// F2 walks from 965, the venue at 955 on the new branch is never read.
+test('[vector] a FileStore written before anchors (array and single-object lines, a hashless tip below the RunOp target): the older rules still apply', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'bp-old-'));
+  try {
+    const f2From = (c: FakeChain, n: number) => c.calls.slice(n).filter((x) => x.method === 'eth_getLogs' && getLogsOf(x.params).includes(lc(F2))).map((x) => fromOf(x.params));
+    // The RunOp's target still has its hash: the walk goes on from the tip.
+    let c = await oldFormat(dir);
+    let n = c.calls.length;
+    let d = await up(c, new FileStore(dir));
+    assert.deepEqual([d.complete, f2From(c, n)[0], cov(d, F2)?.logs], [true, 965, 2]);
+    // The RunOp's target was replaced (blocks from 940 up, 980's venue gone, one at 955): the tip is rolled back 64 blocks.
+    c = await oldFormat(dir);
+    c.reorg(940, 'b', [v2Log(F2, tk(5), tk(6), pair(3), 955)]);
+    n = c.calls.length;
+    d = await up(c, new FileStore(dir));
+    assert.deepEqual([d.complete, f2From(c, n)[0], cov(d, F2)?.logs], [true, 901, 2]);
+    assert.deepEqual((await searchIndex({ chainId: CHAIN, store: new FileStore(dir) }, tk(5)))[0]?.venues.map((v) => v.block), [955]);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+/** grown(), and a V3 factory F4 the Hub first lists at block 980: the run walks F4 down from the target. */
+async function grownF4(hook?: (c: FakeChain) => void) {
+  const g = await grown(hook);
+  g.c.logs.push(factoryLog(HUB, F4, 1, 980));
+  g.c.o.factoryCount = 3;
+  return g;
+}
+
+// Mutant: index.ts walk down `cursorOp(s, lo, hiEdge, hash, isL, anchor)` -> `cursorOp(s, lo, hiEdge, hash, isL)` -> F4's range, walked down to
+// the target and ending at its hash, passes for checked: the run stopped before its post-scan check, and indexStatus after it, say F4 complete.
+test('[vector] a factory walked down to the target in a run stopped before the post-scan hash check is not complete until the next run checks the hash', async () => {
+  const cap = await capBeforeCheck(undefined, grownF4);
+  const { c, store, rpc } = await grownF4();
+  const n0 = c.calls.length;
+  const d = await updateIndex({ chainId: CHAIN, rpc, store, hub: HUB, maxRequests: cap });
+  const logs = c.calls.slice(n0).filter((x) => x.method === 'eth_getLogs');
+  assert.deepEqual([d.run?.stopped, getLogsOf(logs.at(-1)!.params), cov(d, F4)?.fromBlock, cov(d, F4)?.toBlock, cov(d, F4)?.complete], ['requests', [lc(F4)], 0, 1000, false]);
+  assert.equal(cov(await indexStatus({ chainId: CHAIN, store }), F4)?.complete, false);
+  const n = c.calls.length;
+  const d3 = await updateIndex({ chainId: CHAIN, rpc, store, hub: HUB });
+  assert.deepEqual([d3.complete, cov(d3, F4)?.complete, c.calls.slice(n).filter((x) => x.method === 'eth_getLogs').length], [true, true, 0]);
 });

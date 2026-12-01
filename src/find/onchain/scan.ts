@@ -124,4 +124,5 @@ export function opsOf(sources: readonly Source[], logs: readonly RawLog[]): Inde
   return ops;
 }
 
-export const cursorOp = (s: Source, from: number, to: number, hash: Hex | null, large: boolean): CursorOp => ({ o: 'c', source: s.address, kind: s.kind, from, to, hash, large });
+export const cursorOp = (s: Source, from: number, to: number, hash: Hex | null, large: boolean, anchor?: { block: number; hash: Hex }): CursorOp =>
+  ({ o: 'c', source: s.address, kind: s.kind, from, to, hash, large, ...(anchor ? { anchor } : {}) });
