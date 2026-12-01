@@ -862,7 +862,7 @@ test('[vector] finalized lowered below a stored tip that keeps its hash: text re
 // -> no cursor reaches the old target, so nothing is cut: tk(1) keeps the text read at block 1000 ('late') after the index
 // completes at 950, and it is not read again.
 // Mutant: index.ts scanSources `.some((x) => x.readAtBlock > t.target)) cut.push({ o: 't', after: t.target })` -> `.some((x) => x.readAtBlock >= 0)) cut.push({ o: 't', after: -1 })`
-// -> tk(2), read at 900, is read again too (3 eth_call, not 2).
+// -> tk(2), read at 900, is read again too: its reading is at block 950, not 900.
 test('[vector] finalized lowered while every cursor stayed below it: text read above the new target is read again, text read at or below it is kept', async () => {
   const logs = [v2Log(F2, tk(1), tk(2), pair(1), 300)];
   const c = chain({ logs, counters: { [F2]: 1 }, tokens: { [tk(1)]: { symbol: { string: 'GOOD' } }, [tk(2)]: { symbol: 'revert', name: 'revert' } } });
