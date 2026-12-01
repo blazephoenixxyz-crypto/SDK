@@ -111,7 +111,10 @@ console.log('no shipped RPC');
   const stray = urls.filter((u) => !allowed.test(u) && !thirdPartyHosts.test(u) && !/localhost|127\.0\.0\.1|\.example(\.com)?$/.test(u));
   check('the only URLs in src are our docs/registry and explorers', stray.length === 0, stray.join(', '));
   // Every file under src, nested folders included (src/find, src/xray).
-  const elsewhere = readdirSync('src', { recursive: true }).map(String).filter((f) => f.endsWith('.ts') && f !== 'thirdParty.ts')
+  // An explicit walk: readdirSync's `recursive` needs Node 18.17, and engines allows any 18.
+  const walk = (d: string): string[] => readdirSync(d, { withFileTypes: true })
+    .flatMap((e) => (e.isDirectory() ? walk(join(d, e.name)).map((f) => join(e.name, f)) : [e.name]));
+  const elsewhere = walk('src').filter((f) => f.endsWith('.ts') && f !== 'thirdParty.ts')
     .filter((f) => /stockguard\.dev|proofofstock\.com/i.test(readFileSync(join('src', f), 'utf8')));
   check('third-party hosts appear only in src/thirdParty.ts', elsewhere.length === 0, elsewhere.join(', '));
   check('rpc_required when no RPC is configured', true);
@@ -2770,6 +2773,17 @@ console.log('thirdParty');
       const nodeFetchLike = await tp.stockGuardNav({ chainId: 8453, address: '0xb200000000000000000000C2e324d24d7eEcd1fb',
         fetch: async () => ({ status: 200, body: Readable.from(['x']), text: async () => validFor(tp.STOCKGUARD_BOARD_URL) }) });
       eq('tp a Node Readable body falls back to text() (ok)', nodeFetchLike.status, 'ok');
+      // A body not tied to the signal, trickling small chunks: the deadline cancels its reader.
+      // Mutant: drop the reader cancel in the deadline handler (red: the trickle keeps pulling).
+      let slowCancelled = false, slowPulls = 0;
+      const trickle = new ReadableStream<Uint8Array>({
+        async pull(c) { slowPulls++; await new Promise((r) => setTimeout(r, 10)); c.enqueue(new TextEncoder().encode(' ')); },
+        cancel() { slowCancelled = true; },
+      });
+      const slow = await tp.stockGuardNav({ chainId: 8453, address: '0xb200000000000000000000C2e324d24d7eEcd1fb', timeoutMs: 50, fetch: async () => new Response(trickle) });
+      const pullsAtDeadline = slowPulls;
+      await new Promise((r) => setTimeout(r, 100));
+      eq('tp the deadline cancels a trickling body', [slow.status, slowCancelled, slowPulls - pullsAtDeadline <= 1], ['unavailable', true, true]);
     }
     // Rows with hostile values: a NaN/string NAV is no_nav; a bad generatedAt only drops checkedAt.
     const hostile = { ...board, generatedAt: 1e300, rows: [{ address: '0xb200000000000000000000C2e324d24d7eEcd1fb', symbol: 'AAPLc', navUsd: 'NaN' }, 7, null] };

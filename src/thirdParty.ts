@@ -131,9 +131,16 @@ function nodeRuntime(): boolean {
 async function getJson(url: string, o: ThirdPartyOptions): Promise<unknown> {
   const timeoutMs = Math.min(o.timeoutMs ?? THIRD_PARTY_TIMEOUT_MS, 2_147_483_647);
   const controller = new AbortController();
+  type Chunks = { read(): Promise<{ done: boolean; value?: Uint8Array }>; cancel(): Promise<void> };
+  // Held here so the deadline can cancel it: an injected fetch may not tie its body to the signal.
+  let reader: Chunks | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => { controller.abort(); reject(new Error('timeout')); }, timeoutMs);
+    timer = setTimeout(() => {
+      controller.abort();
+      reader?.cancel().catch(() => {});
+      reject(new Error('timeout'));
+    }, timeoutMs);
   });
   try {
     const f = o.fetch ?? (globalThis as { fetch?: ThirdPartyFetch }).fetch;
@@ -154,9 +161,8 @@ async function getJson(url: string, o: ThirdPartyOptions): Promise<unknown> {
         }
         // A native body is read in chunks and dropped once past the cap, before it is all buffered;
         // a transport with only text() is read whole and checked below.
-        type Chunks = { read(): Promise<{ done: boolean; value?: Uint8Array }>; cancel(): Promise<void> };
         const stream = res.body as { getReader?: () => Chunks } | null | undefined;
-        const reader = typeof stream?.getReader === 'function' ? stream.getReader() : undefined;
+        reader = typeof stream?.getReader === 'function' ? stream.getReader() : undefined;
         if (!reader) return res.text();
         const dec = new TextDecoder();
         let text = '';
