@@ -490,9 +490,10 @@ function discovery(st: IndexState, t: Target | null, run: Discovery['run'] | nul
     const valid = !!k && k.from <= k.to;
     // The cursor's tip must be anchored (a tip that lost its hash was rejected by the post-scan check) and checked (no
     // anchor left: a run stopped before its post-scan check leaves logs read by number that no hash has confirmed), the cursor
-    // must be of the kind the Hub lists the source under, and the Hub's cursor must end at the RunOp's target:
-    // Factory_ logs newer than the RunOp are a membership its counters and cursors do not speak of.
-    const anchored = valid && k!.hash !== null && !k!.anchor && k!.kind === kind && (role !== 'hub' || k!.to === target);
+    // must be of the kind the Hub lists the source under, and the Hub's cursor must end at the RunOp's target, with its hash:
+    // Factory_ logs newer than the RunOp, or read on a block that replaced the RunOp's at the same height (confirmations 0),
+    // are a membership its counters and cursors do not speak of.
+    const anchored = valid && k!.hash !== null && !k!.anchor && k!.kind === kind && (role !== 'hub' || (k!.to === target && lc(k!.hash!) === lc(r!.hash)));
     const complete = anchored && target !== null && k!.from === 0 && k!.to >= target && k!.malformed === 0 && (counter === null ? noCounter : k!.logs === counter);
     coverage.push({ source, kind, role, fromBlock: valid ? k!.from : null, toBlock: valid ? k!.to : null, complete, logs: k?.logs ?? 0, malformed: k?.malformed ?? 0, counter, large: !!k?.large || (counter !== null && counter > smallMax) });
   };

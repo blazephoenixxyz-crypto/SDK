@@ -931,8 +931,8 @@ test('[vector] a node answered short at a target, an honest node at the same tar
   assert.equal(d3.complete, true);
 });
 
-// Mutant: index.ts discovery `&& (role !== 'hub' || k!.to === target)` -> dropped -> a Hub cursor read up to 1000 (a Factory_ refresh at block 950) while the
-// stored RunOp is the one of block 900 still says complete.
+// The Hub cursor this capped run leaves at 1000 still carries its anchor, which alone keeps it incomplete: dropping the Hub guard of discovery
+// does not turn this test red. The guard is isolated in review round 4 below (a Hub cursor checked at 1000 under the RunOp of 900).
 test('[vector] a run stopped after the Hub scan, before its RunOp: a Factory_ log newer than the RunOp makes the index not complete', async () => {
   const c = chain({ logs: [v2Log(F2, tk(1), tk(2), pair(1), 300)], counters: { [F2]: 1 } });
   const store = new MemoryStore();
@@ -1344,4 +1344,71 @@ test('[vector] a run whose counter read does not answer a number keeps the incon
   const d7 = await run();
   assert.deepEqual([asked.length, inconsistent(d7), cov(d7, F2)?.complete], [0, 0, true]);
   assert.deepEqual(await marks(), [[], [lc(F2)], [lc(F2)], [lc(F2)], [lc(F2)], [lc(F2)], []]);
+});
+
+/** The last stored RunOp's target and hash, and the Hub cursor (to, hash, anchor): the state a capped run left. */
+async function hubState(store: IndexStore) {
+  const ops = await store.load(CHAIN);
+  const r = ops.filter((x) => x.o === 'r').at(-1) as { target: number; hash: string } | undefined;
+  const k = (await lastCursors(store)).get(lc(HUB));
+  return [r?.target, r?.hash, k?.to, k?.hash, k?.anchor ?? null];
+}
+
+// Mutant: index.ts discovery `&& (role !== 'hub' || (k!.to === target && lc(k!.hash!) === lc(r!.hash)))` dropped -> a Hub cursor checked at block
+// 1000 (the next run cleared its anchor at the tip check, then stopped before its RunOp) while the stored RunOp is of block 900 says complete.
+test('[vector] a Hub cursor checked at a newer block than the stored RunOp (anchor cleared, RunOp not written) is not complete', async () => {
+  const c = chain({ logs: [v2Log(F2, tk(1), tk(2), pair(1), 300)], counters: { [F2]: 1 } });
+  const store = new MemoryStore();
+  assert.equal((await up(c, store)).complete, true);
+  c.logs.push(factoryLog(HUB, F2, 0, 950, 0, 1));
+  c.finalized = 1000;
+  c.head = 1100;
+  // As in the test above: the Hub walks to 1000 anchored, no RunOp.
+  assert.equal((await up(c, store, { maxRequests: 5 })).run?.stopped, 'requests');
+  assert.deepEqual(await hubState(store), [900, c.hashOf(900), 1000, c.hashOf(1000), { block: 1000, hash: c.hashOf(1000) }]);
+  // blockNumber, finalized, the tips 900 and 1000 (the anchor's check clears it), getCode: stopped at the Hub's reads, no RunOp.
+  const d = await up(c, store, { maxRequests: 5 });
+  assert.equal(d.run?.stopped, 'requests');
+  assert.deepEqual(await hubState(store), [900, c.hashOf(900), 1000, c.hashOf(1000), null], 'the Hub cursor is checked, the RunOp is still of 900');
+  assert.equal(cov(d, HUB)?.complete, false);
+  assert.equal(d.complete, false);
+  assert.equal((await indexStatus({ chainId: CHAIN, store })).complete, false);
+  assert.equal((await up(c, store)).complete, true);
+});
+
+// Mutant: index.ts discovery `(k!.to === target && lc(k!.hash!) === lc(r!.hash))` -> `k!.to === target` -> with confirmations 0, a Hub with no
+// factory, block 1000 replaced at the same height: indexStatus says complete for the stored hash with the Hub logs of the replacement.
+test('[vector] confirmations 0, the target block replaced at the same height: a Hub cursor checked on the new hash is not complete under the old RunOp', async () => {
+  const c = new FakeChain({ head: 1000, finalized: null, hub: HUB, factoryCount: 0, logs: [] });
+  const store = new MemoryStore();
+  const o = { confirmations: 0 };
+  const d1 = await up(c, store, o);
+  assert.deepEqual([d1.complete, d1.target?.target, d1.target?.hash], [true, 1000, c.hashOf(1000)]);
+  const a = c.hashOf(1000);
+  c.reorg(990, 'b', []);
+  const b = c.hashOf(1000);
+  assert.notEqual(a, b);
+  // A capped run: the tip check rolls the Hub back to 936, the walk up stores 937..1000 anchored to b; no RunOp.
+  assert.equal((await up(c, store, { ...o, maxRequests: 7 })).run?.stopped, 'requests');
+  assert.deepEqual(await hubState(store), [1000, a, 1000, b, { block: 1000, hash: b }]);
+  // A second capped run clears the anchor at the tip check and stops before its RunOp.
+  const d = await up(c, store, { ...o, maxRequests: 5 });
+  assert.equal(d.run?.stopped, 'requests');
+  assert.deepEqual(await hubState(store), [1000, a, 1000, b, null], 'the Hub cursor is checked on b, the RunOp still says a');
+  assert.equal(cov(d, HUB)?.complete, false);
+  assert.equal(d.complete, false);
+  assert.equal((await indexStatus({ chainId: CHAIN, store })).complete, false);
+  const d4 = await up(c, store, o);
+  assert.deepEqual([d4.complete, d4.target?.hash], [true, b]);
+});
+
+// Mutant: index.ts discovery `(k!.to === target && lc(k!.hash!) === lc(r!.hash))` -> `lc(k!.hash!) === lc(r!.hash)` -> a Hub cursor whose tip
+// is another block than the RunOp's, with the RunOp's hash, says complete. Each term of the Hub guard is kept and has its own test.
+test('[unit] a Hub cursor that ends above the RunOp target is not complete, whatever hash it carries', async () => {
+  const c = chain({ logs: [v2Log(F2, tk(1), tk(2), pair(1), 300)], counters: { [F2]: 1 } });
+  const store = new MemoryStore();
+  assert.equal((await up(c, store)).complete, true);
+  await store.append(CHAIN, [{ o: 'c', source: HUB, kind: HUB_KIND, from: 0, to: 1000, hash: c.hashOf(900), large: false }]);
+  const s = await indexStatus({ chainId: CHAIN, store });
+  assert.deepEqual([cov(s, HUB)?.toBlock, cov(s, HUB)?.complete, s.complete], [1000, false, false]);
 });
