@@ -18,7 +18,17 @@ const ADDR = /^0x[0-9a-fA-F]{40}$/;
 const RETRY: RetryOptions = { retries: 1, timeoutMs: 10_000 };
 
 async function getJson(fetchFn: typeof fetch, url: string): Promise<any> {
-  const res = await resilientFetch(fetchFn, url, { headers: { accept: 'application/json' } }, RETRY);
+  // Each call gets its own controller, linked to the one resilientFetch passes (its header timeout): the last one
+  // is kept, so a body that misses its deadline can be aborted and its socket released, not left reading.
+  let last: AbortController | undefined;
+  const linked = ((input: RequestInfo | URL, init?: RequestInit) => {
+    const ctrl = new AbortController();
+    last = ctrl;
+    const outer = init?.signal;
+    if (outer) { if (outer.aborted) ctrl.abort(); else outer.addEventListener('abort', () => ctrl.abort(), { once: true }); }
+    return fetchFn(input, { ...init, signal: ctrl.signal });
+  }) as typeof fetch;
+  const res = await resilientFetch(linked, url, { headers: { accept: 'application/json' } }, RETRY);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   // resilientFetch stops its timer at the headers: the body gets the same deadline, so an index
   // that stalls its body fails by name instead of holding the whole lookup.
@@ -26,7 +36,7 @@ async function getJson(fetchFn: typeof fetch, url: string): Promise<any> {
   const body = res.json();
   body.catch(() => {});
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`body not read within ${ms} ms`)), ms); });
+  const late = new Promise<never>((_, reject) => { timer = setTimeout(() => { last?.abort(); reject(new Error(`body not read within ${ms} ms`)); }, ms); });
   try { return await Promise.race([body, late]); } finally { clearTimeout(timer); }
 }
 

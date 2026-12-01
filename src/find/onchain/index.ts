@@ -9,7 +9,7 @@ import { skeleton } from '../../text.js';
 import { COUNTER_REQUIRED, COUNTERS, CREATION_EVENTS, HUB_CALLS } from './kinds.js';
 import { chainRpc, getBlock, Meter, MeterStop, resolveTarget, toHex, why, type ChainRpc, type StopReason, type Target } from './rpc.js';
 import { getLogs, HUB_KIND, cursorOp, opsOf, walk, type Source, type WalkResult } from './scan.js';
-import { defaultStore, FileStore, materialize, type Cursor, type IndexOp, type IndexState, type IndexStore, type RunOp } from './store.js';
+import { defaultStore, FileStore, materialize, pushAll, type Cursor, type IndexOp, type IndexState, type IndexStore, type RunOp } from './store.js';
 import { callMany, MULTICALL3, readTexts, transportFailed, wordAddress, wordNumber, type Call } from './symbols.js';
 
 /** A source with more creation events than this is large: layer 1 covers only its recent window. */
@@ -159,7 +159,7 @@ interface Ctx {
 
 function append(c: Ctx, ops: IndexOp[]): Promise<void> {
   if (ops.length === 0) return c.q;
-  c.q = c.q.then(() => c.store.append(c.chainId, ops)).then(() => { c.all.push(...ops); });
+  c.q = c.q.then(() => c.store.append(c.chainId, ops)).then(() => { pushAll(c.all, ops); });
   return c.q;
 }
 
@@ -212,10 +212,22 @@ async function body(c: Ctx, hub: Address, t: Target, layer2: boolean) {
   // time (without it, a run stopped right after a rollback would roll back again on every retry).
   const fix: IndexOp[] = [];
   const kept = new Map<number, Hex | null>();
+  // A tip below the last run's target that has no hash was written by that run, which stopped before it could
+  // check its target: if that target's block still has the hash the run stored, the logs below it were read on
+  // a chain that is still there, and the walk goes on from the tip (a rollback of REORG_DEPTH that a stopped run
+  // of 64 blocks or fewer could never get past). A tip AT the target without a hash is an invalidated one.
+  const prev = st0.run;
+  let prevHolds: boolean | undefined;
+  const anchoredByRun = async (cur: Cursor): Promise<boolean> => {
+    if (cur.hash !== null || !prev || cur.to >= prev.target) return false;
+    prevHolds ??= lc((await getBlock(c.m, c.rpc, prev.target))?.hash ?? '') === lc(prev.hash);
+    return prevHolds;
+  };
   let textsAfter = Infinity;
   for (const cur of st0.cursors.values()) {
     if (cur.from > cur.to) continue;
     if (cur.hash !== null && tips.get(cur.to) === lc(cur.hash)) continue;
+    if (await anchoredByRun(cur)) continue;
     const keep = cur.to - REORG_DEPTH;
     textsAfter = Math.min(textsAfter, keep);
     fix.push({ o: 'd', source: cur.source, after: keep });
@@ -267,20 +279,39 @@ async function body(c: Ctx, hub: Address, t: Target, layer2: boolean) {
   } else {
     runOp.failed.push('factoryCount: no Multicall3', 'v4PoolManager: no Multicall3', 'bridgeCount: no Multicall3');
   }
-  await append(c, [runOp]);
-
   // 5. The sources: factories of a scanned kind, and the V4 PoolManager.
   const sources: Source[] = [];
   const seen = new Set<string>();
   for (const f of factories) if (SCANNED_KINDS.has(f.kind) && !seen.has(lc(f.factory))) { seen.add(lc(f.factory)); sources.push({ address: f.factory, kind: f.kind }); }
   if (runOp.v4PoolManager && !isZero(runOp.v4PoolManager) && !seen.has(lc(runOp.v4PoolManager))) sources.push({ address: runOp.v4PoolManager, kind: 4 });
   // A source re-listed under another kind: what the old kind's filter found goes, and it is scanned anew from the target.
-  const relisted = sources.filter((s) => { const k = st.cursors.get(lc(s.address)); return !!k && k.kind !== s.kind; });
-  await append(c, relisted.flatMap((s): IndexOp[] => [{ o: 'd', source: s.address, after: -1 }, cursorOp(s, t.target + 1, t.target, t.hash, false)]));
+  // Every registration is compared, not only the scanned kinds: a factory re-listed under a kind with no creation
+  // event (Algebra, 6) leaves the sources, but the venues its old kind found must go all the same.
+  const registered: Source[] = [...sources, ...factories.filter((f) => !SCANNED_KINDS.has(f.kind)).map((f): Source => ({ address: f.factory, kind: f.kind }))];
+  const relisted = registered.filter((s) => { const k = st.cursors.get(lc(s.address)); return !!k && k.kind !== s.kind; });
   // A source the Hub no longer lists at the target (its Factory_ log went with a cut or a rollback): its
   // venues go, and it is scanned anew if listed again. A V4 PoolManager is the Hub's read, not a Factory_ log.
   const v4 = runOp.v4PoolManager;
   const unlisted = [...st.cursors.values()].filter((k) => k.from <= k.to && k.kind !== HUB_KIND && !st.factories.has(lc(k.source)) && !(k.kind === 4 && (v4 === null || lc(k.source) === lc(v4))));
+  // A range the last run covered from block 0 to its target whose logs differ from the counter that run read at
+  // that target was covered by a node that answered short (or long): nothing else would walk it again, so it is
+  // scanned anew ONCE. If it still does not match, the source is inconsistent (the node, or the factory's counter):
+  // that is reported in the result on every run, and the scan is not repeated (it would read the chain from block 0
+  // on every run for as long as the counts differ). `rescanned` carries the sources already scanned anew, run to run,
+  // until their count matches again or the source goes; it is stored with the wipe in one append, so a crash cannot
+  // leave the mark without the rescan.
+  const prevRun = st.run;
+  const done = new Set([...relisted.map((s) => lc(s.address)), ...unlisted.map((k) => lc(k.source))]);
+  const missed = (k: Cursor): boolean => {
+    const n = prevRun?.counters[lc(k.source)];
+    return !!prevRun && k.kind !== HUB_KIND && k.from === 0 && k.to === prevRun.target && typeof n === 'number' && k.logs !== n;
+  };
+  const was = new Set(prevRun?.rescanned ?? []);
+  const suspect = [...st.cursors.values()].filter((k) => !done.has(lc(k.source)) && !was.has(lc(k.source)) && missed(k));
+  const carried = [...was].filter((a) => { const k = st.cursors.get(a); return !!k && !done.has(a) && (missed(k) || !(k.from === 0 && k.to === prevRun?.target)); });
+  runOp.rescanned = [...suspect.map((k) => lc(k.source)), ...carried];
+  await append(c, [runOp, ...suspect.flatMap((k): IndexOp[] => [{ o: 'd', source: k.source, after: -1 }, cursorOp({ address: k.source, kind: k.kind }, t.target + 1, t.target, t.hash, false)])]);
+  await append(c, relisted.flatMap((s): IndexOp[] => [{ o: 'd', source: s.address, after: -1 }, cursorOp(s, t.target + 1, t.target, t.hash, false)]));
   await append(c, unlisted.flatMap((k): IndexOp[] => [{ o: 'd', source: k.source, after: -1 }, cursorOp({ address: k.source, kind: k.kind }, t.target + 1, t.target, t.hash, false)]));
 
   // 6. Large or small: the counter decides; without one, the logs seen so far (and found during the walk).
@@ -318,6 +349,16 @@ async function body(c: Ctx, hub: Address, t: Target, layer2: boolean) {
     return;
   }
 
+  // A source scanned anew once and still short of (or over) its counter is inconsistent: said in the result, on
+  // every run, and not scanned a second time (a store that never matches needs a node that answers whole, then a new store).
+  const after = materialize(c.all);
+  for (const a of runOp.rescanned ?? []) {
+    const k = after.cursors.get(a), n = runOp.counters[a];
+    if (k && k.from === 0 && k.to >= t.target && typeof n === 'number' && k.logs !== n) {
+      c.errors.push(`inconsistent source ${k.source}: ${k.logs} creation logs from block 0 to ${k.to} but its counter reads ${n} at block ${t.target}; it was scanned anew once and is not scanned again (use a node that answers whole, on a new store)`);
+    }
+  }
+
   // 7. symbol() and name() of every token with no reading yet, in lots stored one by one.
   if (!multicall) return;
   st = materialize(c.all);
@@ -343,6 +384,9 @@ async function scanSources(
     if (k.from > k.to || k.to <= t.target) continue;
     cut.push({ o: 'd', source: k.source, after: t.target }, cursorOp({ address: k.source, kind: k.kind }, Math.min(k.from, t.target + 1), t.target, t.hash, k.large));
   }
+  // The token text read above the target goes with them: a venue kept below it must not match a symbol read in a
+  // block that is no longer part of the snapshot.
+  if (cut.length > 0) cut.push({ o: 't', after: t.target });
   await append(c, cut);
   const st = materialize(c.all);
   const cur = (s: Source): Cursor | undefined => st.cursors.get(lc(s.address));
@@ -407,7 +451,11 @@ function discovery(st: IndexState, t: Target | null, run: Discovery['run'] | nul
     // factory answered that it has none: a counter that was not measured is not "none".
     const noCounter = !COUNTER_REQUIRED.has(kind) && (!COUNTERS[kind]?.length || (!!r && Object.hasOwn(r.counters, lc(source))));
     const valid = !!k && k.from <= k.to;
-    const complete = valid && target !== null && k!.from === 0 && k!.to >= target && k!.malformed === 0 && (counter === null ? noCounter : k!.logs === counter);
+    // The cursor's tip must be anchored (a tip that lost its hash was rejected by the post-scan check), the cursor
+    // must be of the kind the Hub lists the source under, and the Hub's cursor must end at the RunOp's target:
+    // Factory_ logs newer than the RunOp are a membership its counters and cursors do not speak of.
+    const anchored = valid && k!.hash !== null && k!.kind === kind && (role !== 'hub' || k!.to === target);
+    const complete = anchored && target !== null && k!.from === 0 && k!.to >= target && k!.malformed === 0 && (counter === null ? noCounter : k!.logs === counter);
     coverage.push({ source, kind, role, fromBlock: valid ? k!.from : null, toBlock: valid ? k!.to : null, complete, logs: k?.logs ?? 0, malformed: k?.malformed ?? 0, counter, large: !!k?.large || (counter !== null && counter > smallMax) });
   };
   if (r) cov(r.hub, HUB_KIND, 'hub');

@@ -278,26 +278,80 @@ test('[vector] the rpc adapter forwards the probe block hash to client.usdValue'
   assert.deepEqual(reqs.map((q) => q.blockHash), [undefined, hashOf(1), hashOf(1)]);
 });
 
+/** Runs `fn` with globalThis.setTimeout/clearTimeout replaced by a fake that holds only the 10_000 ms timers
+ *  (the sources' deadlines) and delegates every other delay to the real ones; `fire()` runs the held ones.
+ *  Restored in finally. Not t.mock.timers: that needs Node 20 and the package supports 18. */
+async function withDeadlineTimers<T>(fn: (held: Map<object, () => void>, fire: () => void) => Promise<T>): Promise<T> {
+  const realSet = globalThis.setTimeout, realClear = globalThis.clearTimeout;
+  const held = new Map<object, () => void>();
+  globalThis.setTimeout = ((cb: (...a: unknown[]) => void, ms?: number, ...args: unknown[]) => {
+    if (ms !== 10_000) return realSet(cb, ms, ...args);
+    const h = {};
+    held.set(h, () => cb(...args));
+    return h as unknown as ReturnType<typeof setTimeout>;
+  }) as typeof setTimeout;
+  globalThis.clearTimeout = ((h: unknown) => { if (!held.delete(h as object)) realClear(h as Parameters<typeof clearTimeout>[0]); }) as typeof clearTimeout;
+  try {
+    return await fn(held, () => { const due = [...held.values()]; held.clear(); for (const f of due) f(); });
+  } finally {
+    globalThis.setTimeout = realSet;
+    globalThis.clearTimeout = realClear;
+  }
+}
+
+/** A Response whose body never ends and errors when `signal` aborts, as a real stalled socket does. */
+const stalledBody = (signal: AbortSignal | null | undefined) => new Response(new ReadableStream({
+  start(c) { signal?.addEventListener('abort', () => c.error(new Error('body aborted'))); },
+}), { status: 200, headers: { 'content-type': 'application/json' } });
+
 // Mutant: getJson returns res.json() without the deadline -> the stalled body never settles (red at
 // the bounded wait below). Mutant: the body timeout escapes the source's catch -> findToken rejects.
-test('[vector] an index that sends headers then stalls its body fails by name; the other still proposes', async (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
+// Mutant: sources.ts getJson without `last?.abort()` before the body-deadline reject -> the request's signal stays
+// un-aborted after the deadline (red at `bodySignal.aborted`): the socket would keep reading.
+test('[vector] an index that sends headers then stalls its body fails by name and its request is aborted; the other still proposes', async () => {
   const a = addr(0xe006);
-  const stalled = new Response(new ReadableStream({ start() {} }), { status: 200, headers: { 'content-type': 'application/json' } });
+  let bodySignal: AbortSignal | null | undefined;
   const cg = fakeFetch({ cg: { coins: [{ id: 'pepe', symbol: 'pepe', name: 'Pepe' }], details: { pepe: { platforms: { base: a } } } } });
-  const fetchFn = (async (input: any, init?: any) => (String(input).startsWith('https://api.dexscreener.com/') ? stalled : cg(input, init))) as typeof fetch;
-  let done: Awaited<ReturnType<typeof findToken>> | undefined;
-  let failed: unknown;
-  findToken({ sources: 'centralized', query: 'PEPE', chainId: 8453, reader: fakeReader({ [lower(a)]: tok('PEPE', linear1(0xe106)) }).reader, fetch: fetchFn }).then((x) => { done = x; }, (e) => { failed = e; });
-  for (let i = 0; i < 50 && done === undefined && failed === undefined; i++) {
-    await new Promise((res) => setImmediate(res));
-    t.mock.timers.tick(10_000);
-  }
-  assert.equal(failed, undefined);
-  assert.ok(done, 'findToken settled');
-  assert.deepEqual(done.sources[1], { name: 'dexscreener', ok: false, error: 'body not read within 10000 ms' });
-  assert.deepEqual(done.sources[0], { name: 'coingecko', ok: true });
-  assert.equal(done.candidates.length, 1);
+  const fetchFn = (async (input: any, init?: any) => {
+    if (!String(input).startsWith('https://api.dexscreener.com/')) return cg(input, init);
+    bodySignal = init?.signal;
+    return stalledBody(init?.signal);
+  }) as typeof fetch;
+  await withDeadlineTimers(async (held, fire) => {
+    let done: Awaited<ReturnType<typeof findToken>> | undefined;
+    let failed: unknown;
+    findToken({ sources: 'centralized', query: 'PEPE', chainId: 8453, reader: fakeReader({ [lower(a)]: tok('PEPE', linear1(0xe106)) }).reader, fetch: fetchFn }).then((x) => { done = x; }, (e) => { failed = e; });
+    for (let i = 0; i < 50 && done === undefined && failed === undefined; i++) {
+      await new Promise((res) => setImmediate(res));
+      if (held.size > 0) { assert.equal(bodySignal?.aborted, false, 'not aborted before the deadline'); fire(); }
+    }
+    assert.equal(failed, undefined);
+    assert.ok(done, 'findToken settled');
+    assert.deepEqual(done.sources[1], { name: 'dexscreener', ok: false, error: 'body not read within 10000 ms' });
+    assert.deepEqual(done.sources[0], { name: 'coingecko', ok: true });
+    assert.equal(done.candidates.length, 1);
+    assert.ok(bodySignal, 'the request had a signal');
+    assert.equal(bodySignal.aborted, true, 'the deadline aborted the request');
+  });
+});
+
+// Mutant: sources.ts getJson `outer.addEventListener('abort', () => ctrl.abort(), ...)` removed (the per-call controller is not linked to
+// resilientFetch's header timeout) -> a request that never answers is not aborted by its header timeout and the source never settles (red at the bounded wait).
+test('[vector] an index that never sends headers is aborted by the header timeout through the per-call controller', async () => {
+  const hang = (async (_input: any, init?: any) => new Promise<Response>((_res, rej) => {
+    init?.signal?.addEventListener('abort', () => rej(new Error('request aborted')));
+  })) as typeof fetch;
+  await withDeadlineTimers(async (held, fire) => {
+    let done: Awaited<ReturnType<typeof findToken>> | undefined;
+    findToken({ sources: 'centralized', query: 'PEPE', chainId: 8453, reader: fakeReader({}).reader, fetch: hang }).then((x) => { done = x; });
+    const until = Date.now() + 4000;
+    while (done === undefined && Date.now() < until) {
+      await new Promise((res) => setImmediate(res));
+      if (held.size > 0) fire();
+    }
+    assert.ok(done, 'findToken settled');
+    assert.deepEqual(done.sources.map((x) => [x.name, x.ok, x.error]), [['coingecko', false, 'request aborted'], ['dexscreener', false, 'request aborted']]);
+  });
 });
 
 // One whole token worth 1e-8 USD quotes 0 USDC units; 1000 whole tokens quote 10.
