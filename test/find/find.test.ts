@@ -425,3 +425,34 @@ test('[vector] the ticker count speaks of the candidates inspected: an address l
   assert.ok(!r.warnings.includes(WARNINGS.dyor(1)), 'no bare "1 tokens use this ticker"');
   assert.ok(r.warnings.includes('At least 1 tokens use this ticker among the candidates inspected (1 proposed addresses were not inspected); impostors copy tickers; do your own research.'), r.warnings[1]);
 });
+
+/** A Response with `status` whose body never ends; `onCancel` runs when it is cancelled. */
+const stalledStatus = (status: number, onCancel: () => void) => new Response(new ReadableStream({
+  cancel() { onCancel(); },
+}), { status, headers: { 'content-type': 'application/json' } });
+
+// Mutant: resilience.ts resilientFetch without `res?.body?.cancel()` before a retry -> the 503 it retried keeps its stalled body (red at the 503 count).
+// Mutant: resilience.ts readJson without `res.body?.cancel()` on a non-2xx -> a final 404 leaves its body open (red at the 404 count).
+test('[vector] a response the lookup discards (a retried 503, a final 404) has its body cancelled; the error text is unchanged', async () => {
+  const a = addr(0xe0c1);
+  const cg = fakeFetch({ cg: { coins: [], details: {} } });
+  let calls = 0, cancelled503 = 0;
+  const retried = (async (input: any, init?: any) => {
+    if (!String(input).startsWith('https://api.dexscreener.com/')) return cg(input, init);
+    calls++;
+    if (calls === 1) return stalledStatus(503, () => { cancelled503++; });
+    return new Response(JSON.stringify({ pairs: [dexPair(a, 'PEPE')] }), { status: 200, headers: { 'content-type': 'application/json' } });
+  }) as typeof fetch;
+  const r = await findToken({ sources: 'centralized', query: 'PEPE', chainId: 8453, reader: fakeReader({ [lower(a)]: tok('PEPE', linear1(0xe1c1)) }).reader, fetch: retried });
+  assert.equal(calls, 2, 'the 503 was retried once');
+  assert.equal(cancelled503, 1, 'the retried 503 body is cancelled');
+  assert.deepEqual(r.sources[1], { name: 'dexscreener', ok: true });
+  let cancelled404 = 0;
+  const notFound = (async (input: any, init?: any) => {
+    if (!String(input).startsWith('https://api.dexscreener.com/')) return cg(input, init);
+    return stalledStatus(404, () => { cancelled404++; });
+  }) as typeof fetch;
+  const r2 = await findToken({ sources: 'centralized', query: 'PEPE', chainId: 8453, reader: fakeReader({}).reader, fetch: notFound });
+  assert.deepEqual(r2.sources[1], { name: 'dexscreener', ok: false, error: 'HTTP 404' });
+  assert.equal(cancelled404, 1, 'the final 404 body is cancelled');
+});
