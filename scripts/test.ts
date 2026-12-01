@@ -2587,6 +2587,9 @@ console.log('crossChain · crossChainPrice / crossChainAverage (RPC)');
 //   m22 navGapBps without both finite checks (NaN for a NaN NAV)     -> 'tp navGapBps null on bad numbers' goes red
 //   m23 quote() fetches only when tokenIn is a tokenized stock       -> 'tp no fetch during quote' goes red
 //   m24 a provider host in a nested src file (src/find/...)          -> 'third-party hosts appear only in src/thirdParty.ts' goes red
+//   m25 getJson passes timeoutMs to setTimeout uncapped              -> 'tp timeout: 2^31 ms is capped' goes red
+//   m26 thirdPartySignals snapshots with { ...o } (drops getters)     -> 'tp signals: an inherited fetch getter is used' goes red
+//   m27 navGapBps without the 2^16 scaling on overflow                -> 'tp navGapBps finite gap with an overflowing product' goes red
 // Not tested: a runtime without `process` (a browser without document stub); the `document` stub
 // stands in for the browser.
 console.log('thirdParty');
@@ -2767,6 +2770,9 @@ console.log('thirdParty');
     eq('tp timeout: headers in time, body hangs -> unavailable', bodyHang.status, 'unavailable');
     const slow = await tp.stockGuardNav({ ...o, timeoutMs: 2000, fetch: async () => { await new Promise((r) => setTimeout(r, 20)); return { status: 200, text: async () => body }; } });
     eq('tp timeout: 20 ms answer inside a 2 s deadline -> ok', slow.status, 'ok');
+    // Above the timer's limit (2^31 - 1 ms) a delay fires at once; the deadline is capped instead.
+    const huge = await tp.stockGuardNav({ ...o, timeoutMs: 2 ** 31, fetch: async () => { await new Promise((r) => setTimeout(r, 20)); return { status: 200, text: async () => body }; } });
+    eq('tp timeout: 2^31 ms is capped, a 20 ms answer -> ok', huge.status, 'ok');
     eq('tp default timeout is 4000 ms', tp.THIRD_PARTY_TIMEOUT_MS, 4000);
     // A refused answer (503, or a redirect) whose body stays open: its request is aborted, so the body
     // never holds the connection. Control: a 200 inside the deadline is not aborted.
@@ -2815,6 +2821,15 @@ console.log('thirdParty');
     eq('tp signals: one options snapshot (children and aggregate agree)',
       [s3.chainId, s3.stockguard.chainId, s3.proofofstock.chainId, s3.stockguard.status, s3.proofofstock.status],
       [8453, 8453, 8453, 'ok', 'listed']);
+    // Options whose fetch is an inherited getter: the combined check uses it, as the direct calls do.
+    class Opts { chainId = 8453; address = aapl; get fetch() { return o3.fetch; } }
+    const realFetch = (globalThis as any).fetch;
+    let globalCalls = 0;
+    (globalThis as any).fetch = async () => { globalCalls++; throw new Error('tripwire'); };
+    let s4: Awaited<ReturnType<typeof tp.thirdPartySignals>>;
+    try { s4 = await tp.thirdPartySignals(new Opts()); } finally { (globalThis as any).fetch = realFetch; }
+    eq('tp signals: an inherited fetch getter is used, never the global fetch',
+      [s4.stockguard.status, s4.proofofstock.status, globalCalls], ['ok', 'listed', 0]);
   }
 
   // Independence: one provider failing never changes the other.
@@ -2844,6 +2859,8 @@ console.log('thirdParty');
     eq('tp navGapBps just inside the half-bp boundary', [tp.navGapBps(19999.0002, 20000), tp.navGapBps(20000.9998, 20000)], [0, 0]);
     // `eq` compares JSON, where Infinity also prints null: compare each value with === null.
     const over = [tp.navGapBps(100, 1e-308), tp.navGapBps(1e308, 1e-10)];
+    // A finite gap whose intermediate (price - nav) * 10000 overflows is still a number.
+    eq('tp navGapBps finite gap with an overflowing product', [tp.navGapBps(2 ** 1023, 2 ** 1022), tp.navGapBps(2 ** 1022, 2 ** 1023)], [10000, -5000]);
     check('tp navGapBps null when the gap overflows', over.every((v) => v === null), String(over));
     // Strict: eq serialises NaN and Infinity to null, so it would let them pass.
     const bad = [0, -1, NaN, Infinity].map((n) => [tp.navGapBps(1, n), tp.navGapBps(n, 1)]).flat();

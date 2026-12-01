@@ -55,7 +55,8 @@ export interface ThirdPartyOptions {
   address: string;
   /** Defaults to `globalThis.fetch`, read at call time. */
   fetch?: ThirdPartyFetch;
-  /** One deadline for the whole request, headers and body. Default 4000 ms. */
+  /** One deadline for the whole request, headers and body. Default 4000 ms, at most 2147483647
+   *  (the timer's limit: a larger delay would fire at once). */
   timeoutMs?: number;
 }
 
@@ -120,7 +121,7 @@ function nodeRuntime(): boolean {
 
 /** GET `url` and parse JSON. Returns null on any failure; never throws. */
 async function getJson(url: string, o: ThirdPartyOptions): Promise<unknown> {
-  const timeoutMs = o.timeoutMs ?? THIRD_PARTY_TIMEOUT_MS;
+  const timeoutMs = Math.min(o.timeoutMs ?? THIRD_PARTY_TIMEOUT_MS, 2_147_483_647);
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<never>((_, reject) => {
@@ -280,7 +281,9 @@ export async function proofOfStockIssuer(o: ThirdPartyOptions): Promise<IssuerSi
  */
 export async function thirdPartySignals(o: ThirdPartyOptions): Promise<ThirdPartySignals> {
   // One snapshot for both children and the aggregate: a caller's later change reaches none of them.
-  const s: ThirdPartyOptions = { ...o };
+  // Each field is read by name, so a getter (an own or an inherited one) is honoured as in the
+  // direct calls.
+  const s: ThirdPartyOptions = { chainId: o.chainId, address: o.address, timeoutMs: o.timeoutMs, fetch: o.fetch };
   const [proofofstock, stockguard] = await Promise.all([proofOfStockIssuer(s), stockGuardNav(s)]);
   return {
     chainId: s.chainId,
@@ -305,7 +308,9 @@ export function navGapBps(priceUsd: number, nav: number | NavSignal | null): num
   else return null;
   if (navUsd === null || !Number.isFinite(navUsd) || navUsd <= 0) return null;
   if (typeof priceUsd !== 'number' || !Number.isFinite(priceUsd) || priceUsd <= 0) return null;
-  const x = ((priceUsd - navUsd) * 10_000) / navUsd;
+  const d = priceUsd - navUsd;
+  // When d * 10000 alone overflows, scale both by 2^16 first: exact, so the rounding is unchanged.
+  const x = Number.isFinite(d * 10_000) ? (d * 10_000) / navUsd : ((d / 65536) * 10_000) / (navUsd / 65536);
   if (!Number.isFinite(x)) return null;
   const r = Math.sign(x) * Math.round(Math.abs(x));
   return r === 0 ? 0 : r;
