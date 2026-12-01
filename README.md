@@ -417,9 +417,11 @@ navGapBps(354.17, s.stockguard); // your price vs the NAV, bps; null unless stat
   `User-Agent: BlazePhoenix/1.9.0 (sdk)`; in a browser none is added (the browser sends its own).
   Redirects are refused, not followed. Fields are copied
   one by one; the providers' own grades and recommended actions are never passed through.
-- `navGapBps(priceUsd, nav)` is `(price - nav) * 10000 / nav`, rounded half away from zero; `null` when
-  it is not finite. StockGuard can answer `ok` with an unverified basis (`basisUnverified: true`);
-  the gap is then `null`.
+- `navGapBps(priceUsd, nav)` is `(price - nav) * 10000 / nav`, rounded half away from zero; `null`
+  unless both numbers are finite and positive and the gap is finite. `nav` is a number or the
+  `stockGuardNav` result; the status and basis are checked only for the latter, which also gives
+  `null` unless its status is `ok` and its basis is verified (StockGuard can answer `ok` with
+  `basisUnverified: true`).
 
 ## Errors
 

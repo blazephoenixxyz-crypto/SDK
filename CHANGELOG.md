@@ -34,8 +34,9 @@
 
 - New opt-in functions `stockGuardNav`, `proofOfStockIssuer`, `thirdPartySignals` and `navGapBps`
   (also `THIRD_PARTY_LABEL`, `THIRD_PARTY_NOTE`). Nothing calls them for you: `quote`, `buildSwap`
-  and the Phoenix Check never request them and are byte-identical whether the providers answer,
-  fail or hang (a test pins it, with a `fetch` tripwire around `quote()`).
+  and the Phoenix Check never request them. A test pins it for `quote()` and the Phoenix Check of
+  that quote: byte-identical whether the providers answer, fail or hang, and no `fetch` while
+  `quote()` runs.
 - They never throw: network errors, timeouts (one 4 s deadline for headers and body), HTTP errors
   and unexpected shapes are `status: 'unavailable'`. Redirects are refused, not followed. No
   cache; no wallet, amount, side or RPC URL in the request (in Node one header,
@@ -44,8 +45,9 @@
   row is found by address locally. Fields are copied one by one, so the providers' grades and
   recommended actions never pass through.
 - `navGapBps` is `(price - nav) * 10000 / nav`, rounded half away from zero (an exact half such as
-  19999 over 20000 stays exact), and `null` when not finite or when the NAV signal is not `ok` with
-  a verified basis; other BlazePhoenix clients compute and round the same way.
+  19999 over 20000 stays exact). It is `null` unless both numbers are finite and positive and the
+  gap is finite; given a NAV signal, also `null` unless its status is `ok` and its basis is
+  verified. Other BlazePhoenix clients compute and round the same way.
 - A golden fixture (`test/fixtures/thirdparty-golden.json`, 31 cases) is byte-identical across
   the BlazePhoenix SDK, MCP and Hermes plugin. The "no shipped RPC" test admits the two provider
   hosts in `src/thirdParty.ts` only.
