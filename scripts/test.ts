@@ -110,7 +110,8 @@ console.log('no shipped RPC');
   const thirdPartyHosts = /^https:\/\/(stockguard\.dev|proofofstock\.com)$/;
   const stray = urls.filter((u) => !allowed.test(u) && !thirdPartyHosts.test(u) && !/localhost|127\.0\.0\.1|\.example(\.com)?$/.test(u));
   check('the only URLs in src are our docs/registry and explorers', stray.length === 0, stray.join(', '));
-  const elsewhere = readdirSync('src').filter((f) => f.endsWith('.ts') && f !== 'thirdParty.ts')
+  // Every file under src, nested folders included (src/find, src/xray).
+  const elsewhere = readdirSync('src', { recursive: true }).map(String).filter((f) => f.endsWith('.ts') && f !== 'thirdParty.ts')
     .filter((f) => /stockguard\.dev|proofofstock\.com/i.test(readFileSync(join('src', f), 'utf8')));
   check('third-party hosts appear only in src/thirdParty.ts', elsewhere.length === 0, elsewhere.join(', '));
   check('rpc_required when no RPC is configured', true);
