@@ -322,9 +322,10 @@ export async function thirdPartySignals(o: ThirdPartyOptions): Promise<ThirdPart
  * Gap of a price over a NAV, in bps: (price - nav) * 10000 / nav, rounded half away from zero
  * (Math.sign(x) * Math.round(Math.abs(x))), so +0.5 -> 1 and -0.5 -> -1. Computed in that order,
  * an exact half (19999 over 20000 is -0.5) stays exact; (price / nav - 1) * 10000 loses it.
- * Other BlazePhoenix clients compute and round the same way. Returns null unless both numbers
- * are finite and positive and the gap is finite; given a NavSignal, also null unless its status
- * is 'ok' and its basis is verified.
+ * Other BlazePhoenix clients compute and round the same way wherever (price - nav) * 10000 is
+ * finite (beyond that they return null). Returns null unless both numbers are finite and
+ * positive and the gap is finite; given a NavSignal, also null unless its status is 'ok' and its
+ * basis is verified.
  */
 export function navGapBps(priceUsd: number, nav: number | NavSignal | null): number | null {
   let navUsd: number | null;

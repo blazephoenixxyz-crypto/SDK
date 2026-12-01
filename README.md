@@ -411,7 +411,8 @@ navGapBps(354.17, s.stockguard); // your price vs the NAV, bps; null unless stat
   the issuer's list (Coinbase on Base, Robinhood on Robinhood Chain), or imitates a listed symbol.
   The request carries the chain name and the token address, nothing else.
 - **Never throws.** A network error, a timeout (one 4 s deadline, `timeoutMs` to change it), an
-  HTTP error or a reply of an unexpected shape is `status: 'unavailable'`. Nothing is cached.
+  HTTP error or a reply of an unexpected shape is `status: 'unavailable'`. The SDK keeps no cache;
+  in a browser, the HTTP cache follows each provider's Cache-Control.
 - **No data of yours in the request:** no wallet, amount, side or RPC URL. Like any HTTP request,
   it reaches the provider from your IP address. In Node the one header is
   `User-Agent: BlazePhoenix/1.9.0 (sdk)`; in a browser none is added (the browser sends its own).
