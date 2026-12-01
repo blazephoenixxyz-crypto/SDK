@@ -11,7 +11,8 @@
  *   chain name and the token address only. No wallet, amount, side or RPC (each provider still
  *   sees the IP address the request comes from, as with any HTTP request). In Node the one
  *   header is a User-Agent naming BlazePhoenix (`USER_AGENT`); in a browser no header is added
- *   (User-Agent is not CORS-safelisted and would force a preflight), the browser sends its own.
+ *   (User-Agent is not CORS-safelisted and would force a preflight), the browser sends its own,
+ *   and `referrerPolicy: 'no-referrer'` keeps the page URL out of the request.
  * - Copies fields one by one. Provider rows carry advice-like fields (grades, recommended
  *   actions, alert flags, on-chain breaker state); none of them is ever passed through.
  * - Redirects are refused (`redirect: 'error'`): an answer comes from the URL asked or not at all.
@@ -43,11 +44,11 @@ const STRONG_IMPOSTOR_KINDS = new Set(['registry_symbol', 'issuer_name_suffix', 
 /** Sent from Node only, never from a browser. The version is kept equal to package.json by the tests. */
 export const USER_AGENT = 'BlazePhoenix/1.9.0 (sdk)';
 
-/** The only part of `fetch` this module uses; `init` is exactly `{ signal, redirect: 'error' }` in a
- *  browser and `{ signal, headers: { 'user-agent': USER_AGENT }, redirect: 'error' }` in Node. */
+/** The only part of `fetch` this module uses; `init` is exactly
+ *  `{ signal, redirect: 'error', referrerPolicy: 'no-referrer' }` in a browser and `{ signal, headers: { 'user-agent': USER_AGENT }, redirect: 'error' }` in Node. */
 export type ThirdPartyFetch = (
   url: string,
-  init: { signal: AbortSignal; headers?: Record<string, string>; redirect: 'error' },
+  init: { signal: AbortSignal; headers?: Record<string, string>; redirect: 'error'; referrerPolicy?: 'no-referrer' },
 ) => Promise<{ status: number; redirected?: boolean; text(): Promise<string> }>;
 
 export interface ThirdPartyOptions {
@@ -136,7 +137,7 @@ async function getJson(url: string, o: ThirdPartyOptions): Promise<unknown> {
         // backstop for an injected fetch that follows one anyway.
         const res = await f(url, nodeRuntime()
           ? { signal: controller.signal, headers: { 'user-agent': USER_AGENT }, redirect: 'error' }
-          : { signal: controller.signal, redirect: 'error' });
+          : { signal: controller.signal, redirect: 'error', referrerPolicy: 'no-referrer' });
         // Past the deadline nobody waits for this answer: never start reading its body.
         if (controller.signal.aborted) return null;
         if (res.status !== 200 || res.redirected === true) {

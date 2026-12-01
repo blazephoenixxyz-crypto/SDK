@@ -2590,6 +2590,7 @@ console.log('crossChain · crossChainPrice / crossChainAverage (RPC)');
 //   m25 getJson passes timeoutMs to setTimeout uncapped              -> 'tp timeout: 2^31 ms is capped' goes red
 //   m26 thirdPartySignals snapshots with { ...o } (drops getters)     -> 'tp signals: an inherited fetch getter is used' goes red
 //   m27 navGapBps without the 2^16 scaling on overflow                -> 'tp navGapBps finite gap with an overflowing product' goes red
+//   m28 the browser init drops referrerPolicy: 'no-referrer'          -> 'tp user-agent browser' goes red
 // Not tested: a runtime without `process` (a browser without document stub); the `document` stub
 // stands in for the browser.
 console.log('thirdParty');
@@ -2670,12 +2671,12 @@ console.log('thirdParty');
     const addr = '0xb200000000000000000000C2e324d24d7eEcd1fb';
     const pkg = JSON.parse(readFileSync('package.json', 'utf8')).version;
     eq('tp user-agent version equals package.json', [tp.USER_AGENT, tp.USER_AGENT === `BlazePhoenix/${pkg} (sdk)`], ['BlazePhoenix/1.9.0 (sdk)', true]);
-    const shape = (r: Req) => [Object.keys(r.init), r.init.headers ?? null, r.init.redirect];
+    const shape = (r: Req) => [Object.keys(r.init), r.init.headers ?? null, r.init.redirect, r.init.referrerPolicy ?? null];
     const node = [served(golden.stockguard.cases[0].response), served(golden.proofofstock.cases[0].response)];
     await tp.stockGuardNav({ chainId: 8453, address: addr, fetch: node[0]!.fetch });
     await tp.proofOfStockIssuer({ chainId: 8453, address: addr, fetch: node[1]!.fetch });
     eq('tp user-agent node: init is exactly signal + user-agent + redirect: error', node.flatMap((x) => x.reqs.map(shape)),
-      Array(2).fill([['signal', 'headers', 'redirect'], { 'user-agent': 'BlazePhoenix/1.9.0 (sdk)' }, 'error']));
+      Array(2).fill([['signal', 'headers', 'redirect'], { 'user-agent': 'BlazePhoenix/1.9.0 (sdk)' }, 'error', null]));
     const g = globalThis as { document?: unknown };
     const had = 'document' in g;
     g.document = {};
@@ -2684,7 +2685,8 @@ console.log('thirdParty');
       await tp.stockGuardNav({ chainId: 8453, address: addr, fetch: web[0]!.fetch });
       await tp.proofOfStockIssuer({ chainId: 8453, address: addr, fetch: web[1]!.fetch });
     } finally { if (!had) delete g.document; }
-    eq('tp user-agent browser: init is exactly the signal + redirect: error', web.flatMap((x) => x.reqs.map(shape)), Array(2).fill([['signal', 'redirect'], null, 'error']));
+    eq('tp user-agent browser: init is exactly the signal + redirect: error + no-referrer', web.flatMap((x) => x.reqs.map(shape)),
+      Array(2).fill([['signal', 'redirect', 'referrerPolicy'], null, 'error', 'no-referrer']));
   }
 
   // m3: the board row is found by address only, never by a symbol a caller (or an impostor) carries.
