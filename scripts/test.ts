@@ -2582,6 +2582,11 @@ console.log('crossChain · crossChainPrice / crossChainAverage (RPC)');
 //   m17 thirdPartySignals passes `o` itself (no snapshot)            -> 'tp signals: one options snapshot' goes red
 //   m18 navGapBps back to (price / nav - 1) * 10000                  -> 'tp navGapBps exact half-bp ties' goes red
 //   m19 navGapBps without the finite check on the gap                -> 'tp navGapBps null when the gap overflows' goes red
+//   m20 getJson without the body size guard                          -> 'tp never throws: body over 2 MB' goes red
+//   m21 the size guard refuses a body of exactly the cap (>=)        -> 'tp the same valid answers at exactly 2,000,000 chars' goes red
+//   m22 navGapBps without both finite checks (NaN for a NaN NAV)     -> 'tp navGapBps null on bad numbers' goes red
+//   m23 quote() fetches only when tokenIn is a tokenized stock       -> 'tp no fetch during quote' goes red
+//   m24 a provider host in a nested src file (src/find/...)          -> 'third-party hosts appear only in src/thirdParty.ts' goes red
 // Not tested: a runtime without `process` (a browser without document stub); the `document` stub
 // stands in for the browser.
 console.log('thirdParty');
@@ -2712,13 +2717,15 @@ console.log('thirdParty');
   // Never throws: hostile and broken shapes all become unavailable (or no_nav), never an exception.
   {
     const board = golden.stockguard.cases[0].response.body;
-    const shapes: [string, () => Promise<any>][] = [
+    const validFor = (url: string) => JSON.stringify(url.startsWith(tp.STOCKGUARD_BOARD_URL) ? board : golden.proofofstock.cases[0].response.body);
+    const shapes: [string, (url: string) => Promise<any>][] = [
       ['null', async () => ({ status: 200, text: async () => 'null' })],
       ['array', async () => ({ status: 200, text: async () => '[]' })],
       ['rows not array', async () => ({ status: 200, text: async () => '{"rows":"x"}' })],
       ['text() throws', async () => ({ status: 200, text: async () => { throw new Error('boom'); } })],
       ['redirected', async () => ({ status: 200, redirected: true, text: async () => JSON.stringify(board) })],
-      ['body over 2 MB', async () => ({ status: 200, text: async () => ' '.repeat(2_000_001) })],
+      // A valid answer padded past the cap (JSON.parse accepts trailing spaces): only the size guard refuses it.
+      ['body over 2 MB', async (url) => ({ status: 200, text: async () => validFor(url).padEnd(2_000_001) })],
       ['status 301', async () => ({ status: 301, text: async () => JSON.stringify(board) })],
       ['fetch returns null', async () => null],
     ];
@@ -2730,6 +2737,10 @@ console.log('thirdParty');
       } catch { threw = true; }
       eq(`tp never throws: ${name}`, [threw, nav?.status, iss?.status], [false, 'unavailable', 'unavailable']);
     }
+    const atCap = async (url: string) => ({ status: 200, text: async () => validFor(url).padEnd(2_000_000) });
+    const capNav = await tp.stockGuardNav({ chainId: 8453, address: '0xb200000000000000000000C2e324d24d7eEcd1fb', fetch: atCap });
+    const capIss = await tp.proofOfStockIssuer({ chainId: 8453, address: '0xb200000000000000000000C2e324d24d7eEcd1fb', fetch: atCap });
+    eq('tp the same valid answers at exactly 2,000,000 chars are read', [capNav.status, capIss.status], ['ok', 'listed']);
     // Rows with hostile values: a NaN/string NAV is no_nav; a bad generatedAt only drops checkedAt.
     const hostile = { ...board, generatedAt: 1e300, rows: [{ address: '0xb200000000000000000000C2e324d24d7eEcd1fb', symbol: 'AAPLc', navUsd: 'NaN' }, 7, null] };
     const h = await tp.stockGuardNav({ chainId: 8453, address: '0xb200000000000000000000C2e324d24d7eEcd1fb', fetch: async () => ({ status: 200, text: async () => JSON.stringify(hostile) }) });
@@ -2834,7 +2845,9 @@ console.log('thirdParty');
     // `eq` compares JSON, where Infinity also prints null: compare each value with === null.
     const over = [tp.navGapBps(100, 1e-308), tp.navGapBps(1e308, 1e-10)];
     check('tp navGapBps null when the gap overflows', over.every((v) => v === null), String(over));
-    eq('tp navGapBps null on bad numbers', [0, -1, NaN, Infinity].map((n) => [tp.navGapBps(1, n), tp.navGapBps(n, 1)]).flat(), Array(8).fill(null));
+    // Strict: eq serialises NaN and Infinity to null, so it would let them pass.
+    const bad = [0, -1, NaN, Infinity].map((n) => [tp.navGapBps(1, n), tp.navGapBps(n, 1)]).flat();
+    check('tp navGapBps null on bad numbers', bad.length === 8 && bad.every((g) => g === null), String(bad));
     const { fetch } = served(golden.stockguard.cases[0].response);
     const ok = await tp.stockGuardNav({ chainId: 8453, address: '0xb200000000000000000000C2e324d24d7eEcd1fb', fetch });
     eq('tp navGapBps from an ok signal', tp.navGapBps(354.17, ok), tp.navGapBps(354.17, 353.12603711));
@@ -2853,8 +2866,13 @@ console.log('thirdParty');
       Date.now = () => 1_796_058_779_855;
       (globalThis as any).fetch = async () => { tripped++; throw new Error('tripwire'); };
       try {
-        const q = await blaze.quote({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amount: '1' });
-        return JSON.stringify(toJSON(q)) + '|' + phoenixCheck(q.preview, q.tokenIn, q.tokenOut).verdict;
+        // An ordinary pair and the tokenized stock the provider fixtures describe (AAPLc).
+        const out: string[] = [];
+        for (const tokenIn of ['WETH', '0xb200000000000000000000C2e324d24d7eEcd1fb']) {
+          const q = await blaze.quote({ chain: 'base', tokenIn, tokenOut: 'USDC', amount: '1' });
+          out.push(JSON.stringify(toJSON(q)) + '|' + phoenixCheck(q.preview, q.tokenIn, q.tokenOut).verdict);
+        }
+        return out.join('\n');
       } finally { Date.now = realNow; (globalThis as any).fetch = realFetch; }
     };
     const o = { chainId: 8453, address: '0xb200000000000000000000C2e324d24d7eEcd1fb' };
