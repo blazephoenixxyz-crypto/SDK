@@ -147,7 +147,7 @@ eq('scrubUrls decodes a URL whose own separator is encoded',
   scrubUrls('url: https%3A%2F%2FSECRET%3Apart%40rpc.example%2Fv2%2FKEY'), 'url: https://rpc.example/…');
 // An encoded URL whose decoded `@` the parser does not take as the end of userinfo (mixed encoding, or a
 // `%2F` inside the credential) cannot say which part was the credential, so the match fails closed.
-// Red on 152cf3a (both rows print https://secret/…). Mutant: drop the stray-`@` test (red: both rows).
+// Red on 152cf3a (both rows print https://secret/…). Mutant: drop the `@` in pathname/search/hash test (red: both rows).
 // Mutant: fail closed on every encoded match (red: the "decodes a URL whose own separator" row above).
 for (const s of ['url: https%3A%2F%2FSECRET%2Fpart@rpc.example/path', 'url: https%3A%2F%2FSECRET%2Fpart%40rpc.example']) {
   const out = scrubUrls(s);
@@ -158,6 +158,42 @@ for (const s of ['url: https%3A%2F%2FSECRET%2Fpart@rpc.example/path', 'url: http
 {
   const out = scrubUrls('next: url%3Dhttps%3A%2F%2Frpc.example%2Fsk-SECRET&x=1');
   check('scrubUrls hides a URL that follows a percent-encoded delimiter', !/secret/i.test(out) && out.includes('https://rpc.example/…'), out);
+}
+// The encoded-URL family: any mix of literal, single, double and deeper encoding in the separator and the body.
+// Each row is the exact output (host kept, or fail closed); none may carry the credential, in any case.
+// Red on 7860b16: rows 4, 5, 7-9, 12-21 (credential as host, `https://secret/…`, or the text went out whole).
+// Mutants (each red): drop the `@` in pathname/search/hash guard (rows 2-5, 12, 15, 20, 21);
+// separator back to `:(?:\\?\/){2}|%3A%2F%2F` (rows 7-9, 12-14, 16, 18, 19); decode once instead of until stable
+// (rows 7, 13, 14, 16); drop the still-encoded-at-the-limit guard (row 17); fail closed on every decoded match (rows 7-9, 11, 13, 14, 16, 18, 19).
+{
+  const deep = `https%3A%2F%2FSECRET%2F%${'25'.repeat(9)}40rpc.example`; // the `@` sits one level past the decode limit
+  const rows: [string, string][] = [
+    ['https://SECRET%2Fpart@rpc.example/path?next=https%3A%2F%2Fother.example', 'https://rpc.example/…'],
+    ['https%3A%2F%2FSECRET%2Fpart@rpc.example/path', '<invalid url>'],
+    ['https%3A%2F%2FSECRET%2Fpart%40rpc.example', '<invalid url>'],
+    ['https%3A%2F%2Fuser%40SECRET%2Fpart@rpc.example/path', '<invalid url>'],
+    ['https%3A%2F%2Fuser%40SECRET%2Fpart%40rpc.example/path', '<invalid url>'],
+    ['https%3A%2F%2Fu%3ASECRET%3Fx%40rpc.example%2Fp', '<invalid url>'],
+    ['https%253A%252F%252FSECRET%2540rpc.example', 'https://rpc.example'],
+    ['https:%2F%2FSECRET@rpc.example', 'https://rpc.example'],
+    ['https%3A//SECRET@rpc.example', 'https://rpc.example'],
+    ['https:\\/\\/SECRET@rpc.example\\/v2\\/KEY', 'https://rpc.example/…'],
+    ['url%3Dhttps%3A%2F%2Frpc.example%2Fv2%2FSECRET', 'url%3Dhttps://rpc.example/…'],
+    ['https%253A%252F%252Fuser%2540SECRET%252Fpart%2540rpc.example', '<invalid url>'],
+    ['https%253A//SECRET@rpc.example', 'https://rpc.example'],
+    ['https:%252F%252FSECRET@rpc.example', 'https://rpc.example'],
+    ['https%3A%2F%2FSECRET%2Fpart%2540rpc.example', '<invalid url>'],
+    ['https%25253A%25252F%25252FSECRET%252540rpc.example%25252Fv2%25252FKEY', 'https://rpc.example/…'],
+    [deep, '<invalid url>'],
+    ['https:%5C%5CSECRET@rpc.example', 'https://rpc.example'],
+    ['https:\\\\SECRET@rpc.example', 'https://rpc.example'],
+    ['https%3A%2F%2Fuser%40SECRET%3Fq%40rpc.example', '<invalid url>'],
+    ['https%3A%2F%2Fuser%40SECRET%23f%40rpc.example', '<invalid url>'],
+  ];
+  rows.forEach(([s, want], i) => {
+    const out = scrubUrls(`url: ${s} end`);
+    check(`scrubUrls closes the encoded-URL family (row ${i + 1})`, out === `url: ${want} end` && !/secret/i.test(out), out);
+  });
 }
 {
   // A node that fails the way an HTTP transport does: its error text quotes the URL it called.
