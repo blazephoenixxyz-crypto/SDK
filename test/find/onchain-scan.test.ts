@@ -13,10 +13,10 @@ import { join } from 'node:path';
 import { decodeFunctionData, encodeAbiParameters, encodeFunctionResult, keccak256, parseAbi, toBytes, type Address, type Hex } from 'viem';
 import { blockOf, COUNTERS, CREATION_EVENTS, decodeCreation, FACTORY_EVENT, HUB_CALLS, type RawLog } from '../../src/find/onchain/kinds.js';
 import { getBlock, Meter, MeterStop, resolveTarget, why, type ChainRpc } from '../../src/find/onchain/rpc.js';
-import { getLogs, HUB_KIND, ONE_BLOCK_RETRIES, opsOf, walk, type Source } from '../../src/find/onchain/scan.js';
+import { cursorOp, getLogs, HUB_KIND, ONE_BLOCK_RETRIES, opsOf, walk, type Source } from '../../src/find/onchain/scan.js';
 import { callMany, decodeText, MAX_SUBCALLS, MULTICALL3, readTexts, textOf, wordAddress, wordNumber, type Call } from '../../src/find/onchain/symbols.js';
 import { FileStore, materialize, MemoryStore, type IndexOp } from '../../src/find/onchain/store.js';
-import { addr, FakeChain, factoryLog, hex, pad, v2Log, word, type FakeLog } from './fake-rpc.js';
+import { addr, FakeChain, factoryLog, hex, pad, v2Log, v3Log, word, type FakeLog } from './fake-rpc.js';
 
 const topicOf = (sig: string): Hex => keccak256(toBytes(sig));
 const selectorOf = (sig: string): Hex => topicOf(sig).slice(0, 10) as Hex;
@@ -441,6 +441,60 @@ test('[range] opsOf: a Hub Factory_ with kind and mode up to 255 is a factory, a
   assert.deepEqual(opsOf([{ address: F, kind: 0 }], [{ ...rawOf(v2Log(F, addr(0xa), addr(0xb), addr(0), 7, 9)) }]), [{ o: 'm', source: F, block: 7, logIndex: 9 }]);
 });
 
+// Mutant: scan.ts walk `Math.max(1, Math.floor(asked))` -> `Math.max(1, asked)` -> span 1.5 asks [2.5, 3], the split ranges are reversed, the walk ends 'requests' (done:false) instead of done:true.
+// Mutant: scan.ts walk `Number.isNaN(asked) ? INITIAL_SPAN : ...` -> `... : ...` without the NaN branch -> a NaN span asks [NaN, NaN] ranges.
+// Mutant: scan.ts walk `Math.max(1, ...)` -> `Math.max(0, ...)` -> span 0 asks the empty range [3, 2] and never moves.
+test('[range] walk with a fractional, NaN or zero span asks whole, ordered ranges (a node that refuses others still finishes)', async () => {
+  const ask = async (dir: 'down' | 'up', span: number, to = 3) => {
+    const meter = new Meter(60);
+    const rpc = { request: async () => [] };
+    const ranges: [number, number][] = [];
+    const res = await walk({ dir, from: 0, to, span, meter, fetch: async (lo, hi) => {
+      await meter.call(rpc, 'eth_getLogs', []);
+      ranges.push([lo, hi]);
+      if (!Number.isInteger(lo) || !Number.isInteger(hi) || lo > hi) throw new Error(`invalid range [${lo}, ${hi}]`);
+      return [];
+    }, commit: async () => true });
+    return { res, ranges };
+  };
+  const down = [[3, 3], [2, 2], [1, 1], [0, 0]], up = [[0, 0], [1, 1], [2, 2], [3, 3]];
+  for (const [dir, want] of [['down', down], ['up', up]] as const) {
+    for (const span of [1.5, 0]) {
+      const r = await ask(dir, span);
+      assert.deepEqual(r.res, { done: true }, `${dir} span ${span}`);
+      assert.deepEqual(r.ranges, want, `${dir} span ${span}`);
+    }
+  }
+  // NaN is the default span and Infinity is one range: whole walk in one request.
+  for (const span of [NaN, Infinity]) {
+    const r = await ask('down', span);
+    assert.deepEqual([r.res, r.ranges], [{ done: true }, [[0, 3]]], String(span));
+  }
+});
+
+// Mutant: scan.ts opsOf `if (!own.has(topic0)) continue;` removed -> a PairCreated of a kind-1 source in a grouped answer is counted as a malformed log (cursor malformed 1, and its source is not complete).
+test('[vector] a grouped getLogs: an event of another source\'s kind is not this source\'s malformed log', async () => {
+  const F1 = addr(0xf1);
+  const group: Source[] = [{ address: F, kind: 0 }, { address: F1, kind: 1 }];
+  const chain = new FakeChain({ head: 100, logs: [
+    v2Log(F, addr(0xa), addr(0xb), addr(0x101), 5),
+    v2Log(F1, addr(0xa), addr(0xb), addr(0x102), 6),
+    v3Log(F1, addr(0xa), addr(0xb), addr(0x103), 7),
+  ] });
+  const logs = await getLogs(new Meter(), chain, group, 0, 10);
+  assert.equal(logs.length, 3);
+  const ops = opsOf(group, logs);
+  assert.deepEqual(ops.map((o) => [o.o, o.source, o.block]), [['v', F, 5], ['v', F1, 7]]);
+  const st = materialize([...ops, cursorOp(group[0], 0, 10, null, false), cursorOp(group[1], 0, 10, null, false)]);
+  assert.deepEqual([...st.cursors.values()].map((c) => [c.source, c.logs, c.malformed]), [[F, 1, 0], [F1, 1, 0]]);
+});
+
+// Mutant: scan.ts opsOf `{ o: 'm', ... }` branch of the decode -> dropped (the log is skipped) -> a same-kind log with the right topic0 and short data is not counted malformed: the topic filter must not hide real malformed logs.
+test('[vector] opsOf still counts a same-kind log with the right topic0 and short data as malformed', () => {
+  const bad = { ...rawOf(v2Log(F, addr(0xa), addr(0xb), addr(0x101), 5, 3)), data: '0x1234' as Hex };
+  assert.deepEqual(opsOf([{ address: F, kind: 0 }, { address: addr(0xf1), kind: 1 }], [bad]), [{ o: 'm', source: F, block: 5, logIndex: 3 }]);
+});
+
 // ---------------------------------------------------------------- symbols.ts
 
 /** A node that answers eth_call over a FakeChain and records each aggregate3 lot (targets and calldata). */
@@ -663,8 +717,7 @@ test('[unit] FileStore is append-only: the first run is a prefix of the file aft
   }
 });
 
-// Mutant: n/a while red: src bug at 74eb4a9 (FileStore.append writes after a torn line; reported in A3-scan.md (c)).
-// After a fix (start the append on a new line): drop that guard -> the first op of the append is glued to the torn line and lost.
+// Mutant: FileStore.append without the torn-tail handling (`if (torn) {...}` removed) -> the first op of the append is glued to the torn line and lost.
 // A crash leaves a torn last line; the next run appends after it. Its first op must survive.
 test('[vector] FileStore: an append after a torn last line keeps every op of that append', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'onchain-scan-'));
@@ -711,6 +764,98 @@ test('[fuzz] FileStore: a crash at any byte of an append leaves that chunk all o
     // A line holding one operation object (the earlier layout) is still read.
     await appendFile(p, JSON.stringify(cursor(S, 0, 12)) + '\n', 'utf8');
     assert.deepEqual(await s.load(8453), [...a, ...b, cursor(S, 0, 12)]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+// Mutant: store.ts MemoryStore.append `pushAll(l, cloned)` -> `l.push(...cloned)` -> RangeError (call stack) on a chunk of 300_000 operations.
+test('[range] MemoryStore.append takes a chunk of 300_000 operations (no spread of the whole chunk into push)', async () => {
+  const s = new MemoryStore();
+  const ops: IndexOp[] = Array.from({ length: 300_000 }, (_, i) => ({ o: 'm', source: S, block: i, logIndex: 0 }));
+  await s.append(8453, ops);
+  const got = await s.load(8453);
+  assert.equal(got.length, 300_000);
+  assert.deepEqual(got[299_999], ops[299_999]);
+});
+
+// Mutant: store.ts MemoryStore.append clones inside `pushAll` (`for (const o of ops) l.push(structuredClone(o))`) -> a clone that throws leaves the ops before it in the store.
+test('[vector] MemoryStore.append: a chunk with an op that cannot be cloned leaves nothing of that chunk', async () => {
+  const s = new MemoryStore();
+  await s.append(8453, [cursor(S, 0, 10)]);
+  const bad = { ...(venueOp(V1, 11) as object), boom: () => 1 } as unknown as IndexOp;
+  await assert.rejects(s.append(8453, [venueOp(addr(0xc1), 11), bad]));
+  assert.deepEqual(await s.load(8453), [cursor(S, 0, 10)]);
+});
+
+// Mutant: store.ts FileStore.load `pushAll(out, v)` -> `out.push(...v)` -> RangeError (call stack) on a line holding 300_000 operations.
+test('[range] FileStore.load reads one line holding 300_000 operations', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'onchain-scan-'));
+  try {
+    const ops: IndexOp[] = Array.from({ length: 300_000 }, (_, i) => ({ o: 'm', source: S, block: i, logIndex: 0 }));
+    await writeFile(join(dir, '8453.jsonl'), JSON.stringify(ops) + '\n', 'utf8');
+    const got = await new FileStore(dir).load(8453);
+    assert.equal(got.length, 300_000);
+    assert.deepEqual(got[299_999], ops[299_999]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+// Mutant: store.ts FileStore.load `if (i === lines.length - 1) continue; throw ...` -> `continue;` always (the old skip of any unparsable line) -> a damaged middle line is skipped and the cursor after it claims what it held.
+// Mutant: store.ts FileStore.load `if (i === lines.length - 1) continue;` removed -> a torn last line throws and the index is unreadable after a crash.
+test('[vector] FileStore.load: a damaged line in the middle throws and names the line; a torn last line is ignored', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'onchain-scan-'));
+  try {
+    const p = join(dir, '8453.jsonl');
+    const a: IndexOp[] = [venueOp(V1, 10), cursor(S, 0, 10)];
+    const b: IndexOp[] = [venueOp(addr(0xc1), 11), cursor(S, 0, 11)];
+    const line = (x: IndexOp[]) => JSON.stringify(x) + '\n';
+    const s = new FileStore(dir);
+    await writeFile(p, line(a) + '{"o":"v","source":"0x\n' + line(b), 'utf8');
+    await assert.rejects(s.load(8453), /line 2 is not valid JSON/);
+    await writeFile(p, line(a) + line(b) + '{"o":"v","source":"0x', 'utf8');
+    assert.deepEqual(await s.load(8453), [...a, ...b]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+// Mutant: store.ts FileStore.append `if (whole) ... else await fs.truncate(p, cut)` -> `await fs.appendFile(p, '\n', 'utf8')` always (the old prefix-newline) -> the torn bytes stay as a middle line and the next load throws.
+// Mutant: store.ts FileStore.append `else await fs.truncate(p, cut)` -> `else {}` -> the new op is glued to the torn bytes and lost.
+test('[vector] FileStore.append after a torn tail leaves a file whose every line parses, with the new op kept', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'onchain-scan-'));
+  try {
+    const p = join(dir, '8453.jsonl');
+    const s = new FileStore(dir);
+    const a: IndexOp[] = [venueOp(V1, 10), cursor(S, 0, 10)];
+    const b: IndexOp[] = [venueOp(addr(0xc1), 11), cursor(S, 0, 11)];
+    await s.append(8453, a);
+    await appendFile(p, '{"o":"v","source":"0x', 'utf8');
+    await s.append(8453, b);
+    const lines = (await readFile(p, 'utf8')).split('\n');
+    assert.equal(lines.pop(), '');
+    assert.equal(lines.length, 2);
+    for (const l of lines) JSON.parse(l);
+    assert.deepEqual(await s.load(8453), [...a, ...b]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+// Mutant: store.ts FileStore.append `if (whole) await fs.appendFile(p, '\n', 'utf8'); else truncate` -> truncate always -> a last line that was written whole (only its newline missing) is cut and its chunk lost.
+test('[vector] FileStore: a last line that is whole but has no newline is kept, by load and by the next append', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'onchain-scan-'));
+  try {
+    const p = join(dir, '8453.jsonl');
+    const s = new FileStore(dir);
+    const a: IndexOp[] = [venueOp(V1, 10), cursor(S, 0, 10)];
+    const b: IndexOp[] = [venueOp(addr(0xc1), 11), cursor(S, 0, 11)];
+    await writeFile(p, JSON.stringify(a), 'utf8');
+    assert.deepEqual(await s.load(8453), a);
+    await s.append(8453, b);
+    assert.deepEqual(await s.load(8453), [...a, ...b]);
+    for (const l of (await readFile(p, 'utf8')).split('\n').filter(Boolean)) JSON.parse(l);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

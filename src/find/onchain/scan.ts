@@ -30,7 +30,10 @@ export interface WalkOptions {
 }
 
 export async function walk(o: WalkOptions): Promise<WalkResult> {
-  const max = Math.max(1, o.span ?? INITIAL_SPAN);
+  // A whole number of blocks, at least 1 (span 0 is one block): a fraction would ask for [899.5, 900], and a
+  // node that refuses it would see the split ranges reversed, never reaching the one-block retry limit.
+  const asked = o.span ?? INITIAL_SPAN;
+  const max = Number.isNaN(asked) ? INITIAL_SPAN : Math.max(1, Math.floor(asked));
   let span = max;
   let edge = o.dir === 'down' ? o.to : o.from;
   const stack: [number, number][] = [];
@@ -91,10 +94,13 @@ const WORD = /^0x[0-9a-f]{64}$/;
 
 /** The ops one chunk's logs produce, for the sources it was asked for. */
 export function opsOf(sources: readonly Source[], logs: readonly RawLog[]): IndexOp[] {
-  const byAddr = new Map(sources.map((s) => [s.address.toLowerCase(), s]));
+  const byAddr = new Map(sources.map((s) => [s.address.toLowerCase(), { s, own: new Set(topicsOf(s.kind)) }]));
   const ops: IndexOp[] = [];
   for (const l of logs) {
-    const s = byAddr.get(String(l.address).toLowerCase())!;
+    const { s, own } = byAddr.get(String(l.address).toLowerCase())!;
+    // A grouped request asks every address for every event of the group: an event of another source's kind
+    // is not this source's log (a single-source scan would never have asked for it), so it is not counted.
+    if (!own.has(String(l.topics?.[0]).toLowerCase() as Hex)) continue;
     const block = blockOf(l.blockNumber)!;
     if (s.kind === HUB_KIND) {
       const f = String(l.topics[1] ?? '').toLowerCase();
