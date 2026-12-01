@@ -10,7 +10,7 @@ import { COUNTER_REQUIRED, COUNTERS, CREATION_EVENTS, HUB_CALLS } from './kinds.
 import { chainRpc, getBlock, Meter, MeterStop, resolveTarget, toHex, why, type ChainRpc, type StopReason, type Target } from './rpc.js';
 import { getLogs, HUB_KIND, cursorOp, opsOf, walk, type Source, type WalkResult } from './scan.js';
 import { defaultStore, FileStore, materialize, pushAll, type Cursor, type IndexOp, type IndexState, type IndexStore, type RunOp } from './store.js';
-import { callMany, MULTICALL3, readTexts, transportFailed, wordAddress, wordNumber, type Call } from './symbols.js';
+import { callMany, MULTICALL3, PartialStop, readTexts, transportFailed, wordAddress, wordNumber, type Call, type TokenText } from './symbols.js';
 
 /** A source with more creation events than this is large: layer 1 covers only its recent window. */
 export const SMALL_SOURCE_MAX = 250_000;
@@ -370,9 +370,15 @@ async function body(c: Ctx, hub: Address, t: Target, layer2: boolean) {
   st = materialize(c.all);
   // A reading the transport failed is absent, not a value: it is read again; a revert or a non-string stays.
   const unread = [...st.byToken.keys()].filter((k) => { const x = st.tokens.get(k); return k !== ZERO && (!x || transportFailed(x)); }) as Address[];
+  const storeTexts = (texts: readonly TokenText[]) => append(c, texts.map((x) => ({ o: 'k' as const, ...x })));
   for (let i = 0; i < unread.length; i += SYMBOL_LOT) {
-    const texts = await readTexts(c.m, c.rpc, unread.slice(i, i + SYMBOL_LOT), t.target);
-    await append(c, texts.map((x) => ({ o: 'k' as const, ...x })));
+    let texts: TokenText[];
+    // A stop inside a lot keeps the tokens read before it (the rest stay unread, and the run says it stopped).
+    try { texts = await readTexts(c.m, c.rpc, unread.slice(i, i + SYMBOL_LOT), t.target); } catch (e) {
+      if (e instanceof PartialStop) await storeTexts(e.partial as TokenText[]);
+      throw e;
+    }
+    await storeTexts(texts);
   }
 }
 
