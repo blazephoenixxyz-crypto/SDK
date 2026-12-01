@@ -46,7 +46,7 @@
   refresh that moves the Quoter under the same version string leaves the depth `not_measured`,
   with the reason, instead of mixing two deployments.
 
-## 1.9.0 — Phoenix Check: execution cross-check
+## 1.9.0 — Phoenix Check: execution cross-check; optional third-party signals
 
 - Every quote and swap also reads the Quoter's dry-run of the same request (`previewPlanExact`)
   in the same block, on your RPC. `checks.execution` compares it with the fast preview: no fill
@@ -64,6 +64,30 @@
   ABI decoder ignores trailing calldata: the swap settles identically with or without it
   (eth_call on Base, block 62703300: same amountOut). Approvals and other chains are unchanged.
 - `new BlazePhoenix({ attribution: false })` turns it off.
+
+### Optional third-party signals: StockGuard NAV reference and Proof of Stock issuer check
+
+- New opt-in functions `stockGuardNav`, `proofOfStockIssuer`, `thirdPartySignals` and `navGapBps`
+  (also `THIRD_PARTY_LABEL`, `THIRD_PARTY_NOTE`). Nothing calls them for you: `quote`, `buildSwap`
+  and the Phoenix Check never request them. A test pins it for `quote()` and the Phoenix Check of
+  that quote: byte-identical whether the providers answer, fail or hang, and no `fetch` while
+  `quote()` runs.
+- They never throw: network errors, timeouts (one 4 s deadline for headers and body), HTTP errors
+  and unexpected shapes are `status: 'unavailable'`. Redirects are refused, not followed. No
+  cache in the SDK (in a browser, the HTTP cache follows each provider's Cache-Control); no wallet, amount, side or RPC URL in the request (in Node one header,
+  `User-Agent: BlazePhoenix/1.9.0 (sdk)`; none added in a browser); the providers see the IP
+  address the request comes from, as with any HTTP request. StockGuard gets one fixed URL and the
+  row is found by address locally. Fields are copied one by one, so the providers' grades and
+  recommended actions never pass through.
+- `navGapBps` is `(price - nav) * 10000 / nav`, rounded half away from zero (an exact half such as
+  19999 over 20000 stays exact). It is `null` unless both numbers are finite and positive and the
+  gap is finite; given a NAV signal, also `null` unless its status is `ok` and its basis is
+  verified. Other BlazePhoenix clients compute and round the same way wherever
+  `(price - nav) * 10000` is finite (beyond that they return `null`).
+- A golden fixture (`test/fixtures/thirdparty-golden.json`, 31 cases) is byte-identical across
+  the BlazePhoenix SDK, MCP and Hermes plugin. The "no shipped RPC" test admits the two provider
+  hosts in `src/thirdParty.ts` only.
+- `CITATION.cff` brought up to date (it still said 1.5.0).
 
 ## 1.8.1 — findToken: tokens the pre-filter cannot measure are read
 

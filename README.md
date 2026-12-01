@@ -386,6 +386,44 @@ never picks one: the result has no `selected` or `best` field, and the choice st
 - **Liquidity is not safety.** It can be withdrawn at any time. Pass `xray: { transport }` to run
   the X-Ray on each candidate with code (off by default).
 
+## Optional third-party signals
+
+Opt-in extra checks from independent teams (from 1.9.0). Nothing calls them for you: `quote`,
+`buildSwap` and the Phoenix Check never request them, and their results never change a quote, a
+route or a verdict. They are run by their own teams, not by BlazePhoenix; BlazePhoenix is not
+responsible for their data, availability or results.
+
+```ts
+import { thirdPartySignals, navGapBps } from '@blazephoenix/sdk';
+
+const s = await thirdPartySignals({ chainId: 8453, address: '0xb200000000000000000000C2e324d24d7eEcd1fb' });
+s.stockguard.status;   // 'ok' | 'no_nav' | 'market_closed' | 'stale' | 'unavailable' | 'unsupported_chain'
+s.proofofstock.status; // 'listed' | 'impostor' | 'not_listed' | 'unavailable' | 'unsupported_chain'
+navGapBps(354.17, s.stockguard); // your price vs the NAV, bps; null unless status is 'ok' and basisUnverified is false
+```
+
+- **StockGuard** (`stockGuardNav`, Base): a NAV reference for tokenized stocks. StockGuard describes
+  it as a "read-only NAV reference (shows the gap, no advice)", from "the web API, not our on-chain
+  breaker". `premiumBps` is StockGuard's own number, as published. The SDK requests one fixed board
+  URL and finds the row by address on your side, so StockGuard never learns which token you asked
+  about.
+- **Proof of Stock** (`proofOfStockIssuer`, Base and Robinhood Chain): whether the address is on
+  the issuer's list (Coinbase on Base, Robinhood on Robinhood Chain), or imitates a listed symbol.
+  The request carries the chain name and the token address, nothing else.
+- **Never throws.** A network error, a timeout (one 4 s deadline, `timeoutMs` to change it), an
+  HTTP error or a reply of an unexpected shape is `status: 'unavailable'`. The SDK keeps no cache;
+  in a browser, the HTTP cache follows each provider's Cache-Control.
+- **No data of yours in the request:** no wallet, amount, side or RPC URL. Like any HTTP request,
+  it reaches the provider from your IP address. In Node the one header is
+  `User-Agent: BlazePhoenix/1.9.0 (sdk)`; in a browser none is added (the browser sends its own).
+  Redirects are refused, not followed. Fields are copied
+  one by one; the providers' own grades and recommended actions are never passed through.
+- `navGapBps(priceUsd, nav)` is `(price - nav) * 10000 / nav`, rounded half away from zero; `null`
+  unless both numbers are finite and positive and the gap is finite. `nav` is a number or the
+  `stockGuardNav` result; the status and basis are checked only for the latter, which also gives
+  `null` unless its status is `ok` and its basis is verified (StockGuard can answer `ok` with
+  `basisUnverified: true`).
+
 ## Errors
 
 Every failed node read inside a client method, `solvency()` and `watchFills`' `onError` included, is a
