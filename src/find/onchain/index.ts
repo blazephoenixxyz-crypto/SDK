@@ -396,7 +396,8 @@ async function body(c: Ctx, hub: Address, t: Target, layer2: boolean) {
 
   // 7. symbol() and name() of every token with no reading yet, in lots stored one by one. The reads are pinned to
   // the target's hash (EIP-1898): the hash check above ran before them, and by number a reorg after it would store
-  // another branch's text under this snapshot. A pin the node does not serve stops the step with nothing stored.
+  // another branch's text under this snapshot. A pin the node does not serve stops the step: the lot
+  // it stops in stores nothing, the lots stored before it stay.
   if (!multicall) return;
   st = materialize(c.all);
   // A reading the transport failed is absent, not a value: it is read again; a revert or a non-string stays.

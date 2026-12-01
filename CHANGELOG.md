@@ -21,8 +21,9 @@
 - On-chain index: `symbol()` and `name()` are read at the target block's hash (EIP-1898,
   `requireCanonical`), not its number, so a reorg after the target's hash check cannot store another
   branch's text under the snapshot. The node must accept a block hash in `eth_call`. When it does
-  not serve the hash (a reorg, or no EIP-1898 support), the text step stops with nothing stored,
-  the reason is in `run.errors`, and the tokens stay unread. The Hub and counter reads stay by number.
+  not serve the hash (a reorg, or no EIP-1898 support), the text step stops: the lot it stops in
+  stores nothing and its tokens and those of later lots stay unread, the lots stored before it stay,
+  and the reason is in `run.errors`. The Hub and counter reads stay by number.
   A budget stop inside a text lot keeps the tokens read before it.
 - On-chain index: every log range a walk stores carries an anchor (`CursorOp.anchor`, new, optional:
   the run's target block and hash) until that hash is checked again, after the scan or by the next run.
