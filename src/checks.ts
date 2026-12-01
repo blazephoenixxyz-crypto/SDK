@@ -29,7 +29,7 @@ export function routeIsConsistent(route: Route, tokenIn: Address, tokenOut: Addr
 export type ExactReading = { net: bigint; samePath: boolean } | { reverted: true };
 
 /** The preview against the dry-run. No fill in the dry-run while the preview executes, or a
- *  preview above it past the hard line, is danger; a gap beyond toleranceBps (your slippage)
+ *  preview above it at or past the hard line, is danger; a gap beyond toleranceBps (your slippage)
  *  is caution. Nothing is assumed when the dry-run was not read. */
 export function executionCheck(pv: Preview, x: ExactReading | undefined, toleranceBps: number): ExecutionCheck {
   if (x === undefined) {
@@ -44,10 +44,11 @@ export function executionCheck(pv: Preview, x: ExactReading | undefined, toleran
   // Thresholds compare the unrounded gap by cross-multiplication; only the reported gapBps is truncated.
   const scaledGap = (pv.netOut - net) * 10_000n;
   const above = (bps: number) => scaledGap > BigInt(bps) * net;
+  const atHardLine = scaledGap >= BigInt(HARD_IMPACT_BPS) * net; // inclusive, as for the price impact
   const below = (bps: number) => scaledGap < -BigInt(bps) * net;
   const verdict: Verdict = net === 0n
     ? (pv.canExecute ? 'danger' : 'blocked')
-    : above(HARD_IMPACT_BPS) ? 'danger'
+    : atHardLine ? 'danger'
     : above(toleranceBps) || below(toleranceBps) ? 'caution' : 'ok';
   const note = net === 0n
     ? 'The dry-run finds no fill for this request while the preview does: do not send.'

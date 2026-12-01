@@ -4,13 +4,15 @@
 
 - Every quote and swap also reads the Quoter's dry-run of the same request (`previewPlanExact`)
   in the same block, on your RPC. `checks.execution` compares it with the fast preview: no fill
-  in the dry-run while the preview executes, or a preview above it by more than 2000 bps, is
+  in the dry-run while the preview executes, or a preview above it by 2000 bps or more, is
   `danger`; a gap beyond your slippage is `caution`; `not established` when it could not be read.
   The worst of this and the impact verdict is `checks.verdict`.
 - When the dry-run priced the same pools as the preview, the quote (`amountOut`,
   `amountOutBasis: 'exact'`) and the minimum come from its net output. On `danger`,
   `buildSwap` throws `execution_mismatch` and returns no transaction.
 - `executionCheck: false` in the client options turns the extra read off.
+- The quote micro-cache and in-flight reads belong to each client: a client never answers with a
+  quote another client read on its own node or under other options (`executionCheck`, `slippageBps`).
 - `buildSwap` on Base appends the BlazePhoenix Base Builder Code to the swap calldata as an
   ERC-8021 data suffix (`BASE_BUILDER_SUFFIX`), so Base can attribute the volume. The Router's
   ABI decoder ignores trailing calldata: the swap settles identically with or without it

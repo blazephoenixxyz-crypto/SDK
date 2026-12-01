@@ -12,35 +12,52 @@
 //  mirroring the server's own red line.
 // =============================================================================
 
-const INFLIGHT = new Map<string, Promise<unknown>>();
-const MEM = new Map<string, { at: number; data: unknown }>();
+/** One in-flight map and one micro-TTL cache. Each client owns its own: what it caches was read
+ *  on its RPC under its options (executionCheck, slippageBps), so no other client may be served it. */
+export class Memo {
+  private readonly inflight = new Map<string, Promise<unknown>>();
+  private readonly mem = new Map<string, { at: number; data: unknown }>();
+
+  /** Coalesce concurrent identical work — leader runs, followers share. */
+  async singleflight<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    const existing = this.inflight.get(key) as Promise<T> | undefined;
+    if (existing) return existing;
+    const flight = fn();
+    this.inflight.set(key, flight as Promise<unknown>);
+    try {
+      return await flight;
+    } finally {
+      this.inflight.delete(key);
+    }
+  }
+
+  get(key: string, ttlMs: number, now = Date.now()): unknown | undefined {
+    if (ttlMs <= 0) return undefined;
+    const hit = this.mem.get(key);
+    return hit && now - hit.at < ttlMs ? hit.data : undefined;
+  }
+
+  put(key: string, data: unknown, now = Date.now()): void {
+    this.mem.set(key, { at: now, data });
+    // Bound the cache — a long-running bot must never leak memory here.
+    if (this.mem.size > 500) {
+      const oldest = this.mem.keys().next().value;
+      if (oldest !== undefined) this.mem.delete(oldest);
+    }
+  }
+
+  clear(): void {
+    this.inflight.clear();
+    this.mem.clear();
+  }
+}
+
+/** Process-wide: work that carries no per-client option (the registry download, by URL). */
+const SHARED = new Memo();
 
 /** Coalesce concurrent identical work — leader runs, followers share. */
-export async function singleflight<T>(key: string, fn: () => Promise<T>): Promise<T> {
-  const existing = INFLIGHT.get(key) as Promise<T> | undefined;
-  if (existing) return existing;
-  const flight = fn();
-  INFLIGHT.set(key, flight as Promise<unknown>);
-  try {
-    return await flight;
-  } finally {
-    INFLIGHT.delete(key);
-  }
-}
-
-export function memGet(key: string, ttlMs: number, now = Date.now()): unknown | undefined {
-  if (ttlMs <= 0) return undefined;
-  const hit = MEM.get(key);
-  return hit && now - hit.at < ttlMs ? hit.data : undefined;
-}
-
-export function memPut(key: string, data: unknown, now = Date.now()): void {
-  MEM.set(key, { at: now, data });
-  // Bound the cache — a long-running bot must never leak memory here.
-  if (MEM.size > 500) {
-    const oldest = MEM.keys().next().value;
-    if (oldest !== undefined) MEM.delete(oldest);
-  }
+export function singleflight<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  return SHARED.singleflight(key, fn);
 }
 
 export interface RetryOptions {
@@ -99,6 +116,5 @@ export async function resilientFetch(
 
 /** Test hook. */
 export function __resetResilience(): void {
-  INFLIGHT.clear();
-  MEM.clear();
+  SHARED.clear();
 }

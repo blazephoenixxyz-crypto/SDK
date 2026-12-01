@@ -19,7 +19,7 @@ import { RpcRouter, isAllowedRpcUrl, redact, rpcFromEnv, scrubUrls } from '../sr
 import {
   decodeSwapExactIn, encodeSwapExactIn, minOutFor, tightenMinOut, verifySwapExactIn,
 } from '../src/calldata.js';
-import { phoenixCheck } from '../src/checks.js';
+import { executionCheck, phoenixCheck } from '../src/checks.js';
 import { BlazeError, decodeBlazeError, decodeRevertData, untrustedText } from '../src/errors.js';
 import { BlazePhoenix, deepLink } from '../src/client.js';
 import { toJSON } from '../src/json.js';
@@ -598,6 +598,23 @@ console.log('client · execution check');
   const near = await mk({ exactFor: () => 2_985_074_626n }).quote(REQ);
   eq('xc: gap just above slippage → caution, reported gap 50',
     [near.checks.execution?.exactNetOut, near.checks.execution?.verdict, near.checks.execution?.gapBps], [2_976_716_417n, 'caution', 50]);
+  // The hard line is inclusive, as for the price impact. Dry-run gross 2_500_000_000 → net 2_493_000_000: the preview
+  // is exactly 1.2x the dry-run, gap 2000 bps → danger, and buildSwap refuses. Gross 2_500_000_002 → net
+  // 2_493_000_001: gap 1999.99x bps → caution. Mutant: hard line compared with > (red: caution, and buildSwap builds).
+  const at = await mk({ exactFor: () => 2_500_000_000n }).quote(REQ);
+  eq('xc: gap exactly at the hard line → danger, reported gap 2000',
+    [at.checks.execution?.exactNetOut, at.checks.execution?.verdict, at.checks.execution?.gapBps, at.checks.verdict], [2_493_000_000n, 'danger', 2000, 'danger']);
+  await throwsCode('xc: gap exactly at the hard line → buildSwap refused', () => mk({ exactFor: () => 2_500_000_000n }).buildSwap(SW), 'execution_mismatch');
+  const under = await mk({ exactFor: () => 2_500_000_002n }).quote(REQ);
+  eq('xc: gap just under the hard line → caution, reported gap 1999',
+    [under.checks.execution?.exactNetOut, under.checks.execution?.verdict, under.checks.execution?.gapBps], [2_493_000_001n, 'caution', 1999]);
+  // The same boundaries on executionCheck itself: 1_200_000 over 1_000_000 is 2000 bps, 1_199_900 is 1999.
+  // A gap exactly at the tolerance stays ok. Mutant: tolerance compared with >= (red: caution).
+  const pvAt = (netOut: bigint) => ({ netOut, canExecute: true }) as unknown as Preview;
+  eq('executionCheck: 2000 bps → danger, 1999 bps → caution, 50 bps at tolerance 50 → ok',
+    [executionCheck(pvAt(1_200_000n), { net: 1_000_000n, samePath: true }, 50).verdict,
+      executionCheck(pvAt(1_199_900n), { net: 1_000_000n, samePath: true }, 50).verdict,
+      executionCheck(pvAt(1_005_000n), { net: 1_000_000n, samePath: true }, 50).verdict], ['danger', 'caution', 'ok']);
   // A gap inside the caller's slippage is ok (default mock: 5 wei under the gross).
   const qk = await mk({}).quote(REQ);
   eq('xc: agreement within slippage → ok, verdict untouched', [qk.checks.execution?.verdict, qk.checks.verdict], ['ok', 'ok']);
@@ -610,6 +627,47 @@ console.log('client · execution check');
   const qd = await mk({ exactDown: true }).quote(REQ);
   eq('xc: dry-run unreadable → not established, preview kept', [qd.checks.execution?.established, qd.checks.execution?.verdict, qd.amountOut, qd.checks.verdict], [false, 'not established', 2_991_600_000n, 'ok']);
   eq('xc: dry-run unreadable → buildSwap minimum from the preview', (await mk({ exactDown: true }).buildSwap(SW)).minOut, 2_976_642_000n);
+}
+
+// ── clients in one process never share quotes ───────────────────────────────
+// A quote was read on its client's node under its options (executionCheck, slippageBps). A second
+// client asking the same pair, amount and block must read its own node, in the cache window and while
+// the first read is in flight. Each case uses its own amount, so no other test's cache entry can answer.
+console.log('client · per-client quote cache');
+{
+  const mk = (x: Partial<MockOpts>, opts: Record<string, unknown> = {}) => {
+    const m = mockProvider(x);
+    return { calls: m.calls, blaze: new BlazePhoenix({ rpc: { base: m.provider }, registry: { mode: 'embedded' }, ...opts }) };
+  };
+  const req = (amountIn: bigint) => ({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amountIn }) as const;
+  const dryRunOn = (calls: { fn?: string }[]) => calls.some((c) => c.fn === 'previewPlanExact');
+  const over = (a: bigint) => (a * 3_000n / 10n ** 12n) * 7n / 10n;
+  // Cache: A (execution check off) quotes first; B (check on, default micro-TTL) then asks the same.
+  // Mutant: one Memo for every client (red: B gets A's preview-only quote; B's node holds no dry-run).
+  {
+    const a = mk({}, { executionCheck: false });
+    const b = mk({ exactFor: over });
+    await a.blaze.quote(req(7n * 10n ** 17n));
+    const qb = await b.blaze.quote(req(7n * 10n ** 17n));
+    eq('cache: a check-off client cannot answer a check-on client', [qb.checks.execution?.established, qb.checks.execution?.verdict, dryRunOn(b.calls)], [true, 'danger', true]);
+  }
+  // In flight: the same, concurrent, with the cache off on both, so only the in-flight map can leak.
+  // Mutant: cache per client, singleflight still process-wide (red: B shares A's read).
+  {
+    const a = mk({}, { executionCheck: false, cacheTtlMs: 0 });
+    const b = mk({ exactFor: over }, { cacheTtlMs: 0 });
+    const [, qb] = await Promise.all([a.blaze.quote(req(6n * 10n ** 17n)), b.blaze.quote(req(6n * 10n ** 17n))]);
+    eq('in flight: a check-off client cannot answer a check-on client', [qb.checks.execution?.established, qb.checks.execution?.verdict, dryRunOn(b.calls)], [true, 'danger', true]);
+  }
+  // Same options, other node: A's node has the dry-run far under the preview (danger); B's agrees (ok).
+  // Mutant: the execution policy added to the key, the maps still shared (red: B gets A's danger, read on A's node).
+  {
+    const a = mk({ exactFor: over });
+    const b = mk({});
+    await a.blaze.quote(req(5n * 10n ** 17n));
+    const qb = await b.blaze.quote(req(5n * 10n ** 17n));
+    eq('cache: a quote read on another node never answers', [qb.checks.execution?.verdict, dryRunOn(b.calls)], ['ok', true]);
+  }
 }
 
 // ── client on a 1.x deployment (mock node) ───────────────────────────────────

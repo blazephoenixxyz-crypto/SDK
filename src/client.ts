@@ -35,7 +35,7 @@ import { MAX_UINT256, buildApproveTx, toBaseUnits } from './erc20.js';
 import {
   Registry, type ContractOverrides, type RegistryOptions, type ResolvedDeployment,
 } from './registry.js';
-import { memGet, memPut, singleflight } from './resilience.js';
+import { Memo } from './resilience.js';
 import { RpcRouter, rpcFromEnv, type RpcConfig, type TransportOptions, scrubUrls } from './rpc.js';
 import {
   ARBSYS, ARBSYS_ABI, ARBSYS_BLOCK_CHAINS, MULTICALL3, MULTICALL3_ABI, USD_SNAPSHOT_TRIES, planUsdVias, usdFromVias, usdNotMeasured,
@@ -154,6 +154,8 @@ export class BlazePhoenix {
   private readonly batchChunk: number;
   private readonly execCheck: boolean;
   private readonly verified = new Map<string, Promise<void>>();
+  /** This client's quote cache and in-flight reads: never shared with another client. */
+  private readonly memo = new Memo();
 
   constructor(opts: ClientOptions = {}) {
     this.rpc = new RpcRouter(opts.rpc ?? rpcFromEnv(), opts);
@@ -422,10 +424,10 @@ export class BlazePhoenix {
     const key = `Q|${ctx.chainId}|${ctx.dep.version}|${ctx.dep.contracts.quoter}|${tIn.address}|${tIn.native}|${tOut.address}|${tOut.native}|${amountIn}|${userMinOut}|${req.blockNumber ?? ''}`;
     const cacheable = this.cacheTtlMs > 0 && req.blockNumber === undefined;
     if (cacheable) {
-      const hit = memGet(key, this.cacheTtlMs) as Quote | undefined;
+      const hit = this.memo.get(key, this.cacheTtlMs) as Quote | undefined;
       if (hit) return hit;
     }
-    const q = await singleflight(key, async () => {
+    const q = await this.memo.singleflight(key, async () => {
       // Both reads at one block: the given one, else the head read once. No head, no check: fail closed.
       let at = req.blockNumber;
       if (this.execCheck && at === undefined) {
@@ -437,7 +439,7 @@ export class BlazePhoenix {
       ]);
       return this.buildQuote(ctx, tIn, tOut, amountIn, pv, fb, req.blockNumber, reading(x, pv.route));
     });
-    if (cacheable) memPut(key, q);
+    if (cacheable) this.memo.put(key, q);
     return q;
   }
 
