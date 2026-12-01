@@ -41,6 +41,9 @@ export interface RunOp {
   counters: Record<string, number | null>;
   /** Hub reads that did not answer (absent is not zero). */
   failed: string[];
+  /** The confirmations the run was configured with (the fallback below the head when the node has no
+   *  'finalized' block). Absent in a record written before it was stored: not known, never 0. */
+  confirmations?: number;
   /** Sources (lower case) scanned anew from block 0 because their logs did not match the previous run's counter,
    *  and not cleared since: a source here is not scanned anew a second time, whatever it counts. Absent: none. */
   rescanned?: string[];
