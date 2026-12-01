@@ -368,7 +368,15 @@ async function body(c: Ctx, hub: Address, t: Target, layer2: boolean) {
   const now = c.logsRead ? (await getBlock(c.m, c.rpc, t.target))?.hash ?? null : t.hash;
   if (now === null || lc(now) !== lc(t.hash)) {
     c.errors.push(`block ${t.target}: hash ${now ?? 'not answered'} after the scan, ${t.hash} before: rescanned from block ${t.target - REORG_DEPTH} next run`);
-    await append(c, [...materialize(c.all).cursors.values()].filter((k) => k.from <= k.to && k.to === t.target && k.hash !== null && lc(k.hash) === lc(t.hash)).map((k) => cursorOp({ address: k.source, kind: k.kind }, k.from, k.to, null, k.large)));
+    const cur = [...materialize(c.all).cursors.values()];
+    await append(c, cur.filter((k) => k.from <= k.to && k.to === t.target && k.hash !== null && lc(k.hash) === lc(t.hash)).map((k) => cursorOp({ address: k.source, kind: k.kind }, k.from, k.to, null, k.large)));
+    // A walk this run stopped below the target read its logs on the same moving chain, and its anchor would pass again if the target's
+    // block came back: it is rolled back now as the tip check would (REORG_DEPTH under its tip). The tip it keeps has no hash: the next run
+    // keeps it while this run's target still has the hash this run stored (anchoredByRun), and rolls it back again otherwise.
+    await append(c, cur.filter((k) => k.from <= k.to && k.to < t.target && k.anchor && k.anchor.block === t.target && lc(k.anchor.hash) === lc(t.hash)).flatMap((k): IndexOp[] => {
+      const keep = k.to - REORG_DEPTH, s = { address: k.source, kind: k.kind };
+      return [{ o: 'd', source: k.source, after: keep }, keep < k.from ? cursorOp(s, t.target + 1, t.target, t.hash, k.large) : cursorOp(s, k.from, keep, null, k.large)];
+    }));
     return;
   }
   // The target kept its hash through the scan: the ranges this run's walks took to it are checked, and their anchors go.

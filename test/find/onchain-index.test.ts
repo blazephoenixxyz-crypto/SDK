@@ -1412,3 +1412,32 @@ test('[unit] a Hub cursor that ends above the RunOp target is not complete, what
   const s = await indexStatus({ chainId: CHAIN, store });
   assert.deepEqual([cov(s, HUB)?.toBlock, cov(s, HUB)?.complete, s.complete], [1000, false, false]);
 });
+
+// Mutant: index.ts post-scan, the failed hash check rolls back only the ranges at the target (the `stopped` ranges anchored to it are left)
+// -> a walk stopped below the target on a log error, on a branch that the check then detects, keeps its anchor: when the first branch comes
+// back, the anchor passes and a venue of the other branch stays searchable in a complete index.
+// Mutant: that rollback with `keep = k.to` (the anchor dropped, nothing rolled back) -> the next run keeps the range (anchoredByRun) and the venue stays.
+test('[vector] the target\'s hash moves during a run whose walks stopped below it: those ranges are rolled back too, no venue of the other branch stays', async () => {
+  const c = chain({ logs: [v2Log(F2, tk(1), tk(2), pair(1), 300)], counters: { [F2]: 1 } });
+  const store = new MemoryStore();
+  assert.equal((await up(c, store)).complete, true);
+  c.finalized = 1000;
+  c.head = 1100;
+  // Branch b from block 950 holds a venue of the counterless F3 at 960; block 980 fails on every try, so every walk stops at 979.
+  const ghost = v3Log(F3, tk(5), tk(6), pair(9), 960);
+  c.o.failBlocks = new Map([[980, Infinity]]);
+  let flipped = false;
+  const rpc = via(c, (method) => { if (method === 'eth_getLogs' && !flipped) { flipped = true; c.reorg(950, 'b', [ghost]); } });
+  const d2 = await updateIndex({ chainId: CHAIN, rpc, store, hub: HUB });
+  assert.match(d2.run!.errors.join('\n'), /block 1000: hash .* after the scan/);
+  assert.match(d2.run!.errors.join('\n'), /block 980/);
+  // Every walk stopped at 979: rolled back to 979 - 64, no hash and no anchor (the next run checks this run's target instead).
+  const k2 = await lastCursors(store);
+  for (const s of [HUB, F2, F3]) assert.deepEqual([k2.get(lc(s))?.from, k2.get(lc(s))?.to, k2.get(lc(s))?.hash, k2.get(lc(s))?.anchor], [0, 915, null, undefined], s);
+  // Branch a comes back and block 980 answers again.
+  c.reorg(950, 'a', []);
+  c.o.failBlocks = undefined;
+  const d3 = await updateIndex({ chainId: CHAIN, rpc, store, hub: HUB });
+  assert.deepEqual(await searchIndex({ chainId: CHAIN, store }, tk(5)), []);
+  assert.deepEqual([d3.run?.errors, cov(d3, F3)?.logs, cov(d3, F3)?.toBlock, d3.complete], [[], 0, 1000, true]);
+});
