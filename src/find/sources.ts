@@ -22,6 +22,9 @@ async function getJson(fetchFn: typeof fetch, url: string): Promise<any> {
   // is kept, so a body that misses its deadline can be aborted and its socket released, not left reading.
   let last: AbortController | undefined;
   const linked = ((input: RequestInfo | URL, init?: RequestInit) => {
+    // A new attempt means resilientFetch discarded the previous response (a 429/5xx it retries): its body is
+    // cancelled, not left holding the connection.
+    last?.abort();
     const ctrl = new AbortController();
     last = ctrl;
     const outer = init?.signal;
@@ -29,7 +32,8 @@ async function getJson(fetchFn: typeof fetch, url: string): Promise<any> {
     return fetchFn(input, { ...init, signal: ctrl.signal });
   }) as typeof fetch;
   const res = await resilientFetch(linked, url, { headers: { accept: 'application/json' } }, RETRY);
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  // A final non-OK response is discarded too: its body is cancelled before the error.
+  if (!res.ok) { last?.abort(); throw new Error(`HTTP ${res.status}`); }
   // resilientFetch stops its timer at the headers: the body gets the same deadline, so an index
   // that stalls its body fails by name instead of holding the whole lookup.
   const ms = RETRY.timeoutMs!;

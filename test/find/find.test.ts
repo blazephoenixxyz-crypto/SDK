@@ -427,3 +427,35 @@ test('[vector] the ticker count speaks of the candidates inspected: an address l
   assert.ok(!r.warnings.includes(WARNINGS.dyor(1)), 'no bare "1 tokens use this ticker"');
   assert.ok(r.warnings.includes('At least 1 tokens use this ticker among the candidates inspected (1 proposed addresses were not inspected); impostors copy tickers; do your own research.'), r.warnings[1]);
 });
+
+/** A Response with `status` whose body never ends and errors when `signal` aborts. */
+const stalledStatus = (status: number, signal: AbortSignal | null | undefined) => new Response(new ReadableStream({
+  start(c) { signal?.addEventListener('abort', () => c.error(new Error('body aborted'))); },
+}), { status, headers: { 'content-type': 'application/json' } });
+
+// Mutant: sources.ts linked() without `last?.abort()` before a new attempt -> the 503 that resilientFetch retried keeps its stalled body (red at first.aborted).
+// Mutant: sources.ts `if (!res.ok)` without `last?.abort()` -> a final 404 leaves its body open (red at the 404 signal).
+test('[vector] a response the lookup discards (a retried 503, a final 404) has its body cancelled; the error text is unchanged', async () => {
+  const a = addr(0xe0c1);
+  const cg = fakeFetch({ cg: { coins: [], details: {} } });
+  const signals: (AbortSignal | null | undefined)[] = [];
+  const retried = (async (input: any, init?: any) => {
+    if (!String(input).startsWith('https://api.dexscreener.com/')) return cg(input, init);
+    signals.push(init?.signal);
+    if (signals.length === 1) return stalledStatus(503, init?.signal);
+    return new Response(JSON.stringify({ pairs: [dexPair(a, 'PEPE')] }), { status: 200, headers: { 'content-type': 'application/json' } });
+  }) as typeof fetch;
+  const r = await findToken({ sources: 'centralized', query: 'PEPE', chainId: 8453, reader: fakeReader({ [lower(a)]: tok('PEPE', linear1(0xe1c1)) }).reader, fetch: retried });
+  assert.equal(signals.length, 2, 'the 503 was retried once');
+  assert.equal(signals[0]?.aborted, true, 'the retried 503 body is cancelled');
+  assert.deepEqual(r.sources[1], { name: 'dexscreener', ok: true });
+  let last: AbortSignal | null | undefined;
+  const notFound = (async (input: any, init?: any) => {
+    if (!String(input).startsWith('https://api.dexscreener.com/')) return cg(input, init);
+    last = init?.signal;
+    return stalledStatus(404, init?.signal);
+  }) as typeof fetch;
+  const r2 = await findToken({ sources: 'centralized', query: 'PEPE', chainId: 8453, reader: fakeReader({}).reader, fetch: notFound });
+  assert.deepEqual(r2.sources[1], { name: 'dexscreener', ok: false, error: 'HTTP 404' });
+  assert.equal(last?.aborted, true, 'the final 404 body is cancelled');
+});
