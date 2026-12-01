@@ -15,6 +15,7 @@
 // =============================================================================
 
 import {
+  BaseError, ContractFunctionRevertedError,
   decodeFunctionResult, encodeFunctionData, getAddress, parseEventLogs, type PublicClient, type WalletClient,
 } from 'viem';
 import {
@@ -24,7 +25,7 @@ import {
   encodeSwapBestExactIn, encodeSwapExactIn, encodeSwapExactInNative, minOutFor, tightenMinOut,
   verifySwapExactIn,
 } from './calldata.js';
-import { phoenixCheck, routeIsConsistent } from './checks.js';
+import { executionCheck, phoenixCheck, routeIsConsistent, type ExactReading } from './checks.js';
 import {
   BASE_BUILDER_SUFFIX, CHAINS, FEE_BPS, NATIVE_TOKEN, resolveChain, type SupportedChainId,
 } from './constants.js';
@@ -34,7 +35,7 @@ import { MAX_UINT256, buildApproveTx, toBaseUnits } from './erc20.js';
 import {
   Registry, type ContractOverrides, type RegistryOptions, type ResolvedDeployment,
 } from './registry.js';
-import { memGet, memPut, singleflight } from './resilience.js';
+import { Memo } from './resilience.js';
 import { RpcRouter, rpcFromEnv, type RpcConfig, type TransportOptions, scrubUrls } from './rpc.js';
 import {
   ARBSYS, ARBSYS_ABI, ARBSYS_BLOCK_CHAINS, MULTICALL3, MULTICALL3_ABI, USD_SNAPSHOT_TRIES, planUsdVias, usdFromVias, usdNotMeasured,
@@ -73,6 +74,9 @@ export interface ClientOptions extends TransportOptions {
   /** Append the Base Builder Code (ERC-8021 data suffix) to swaps on Base (default true).
    *  Attribution only: the Router ignores the trailing bytes. */
   attribution?: boolean;
+  /** Read the Quoter's dry-run (previewPlanExact) next to every quote and swap (default true):
+   *  the Phoenix Check compares it with the preview and the quote and minimum come from it. */
+  executionCheck?: boolean;
 }
 
 interface Ctx {
@@ -148,7 +152,10 @@ export class BlazePhoenix {
   private readonly deadlineSec: number;
   private readonly attribution: boolean;
   private readonly batchChunk: number;
+  private readonly execCheck: boolean;
   private readonly verified = new Map<string, Promise<void>>();
+  /** This client's quote cache and in-flight reads: never shared with another client. */
+  private readonly memo = new Memo();
 
   constructor(opts: ClientOptions = {}) {
     this.rpc = new RpcRouter(opts.rpc ?? rpcFromEnv(), opts);
@@ -160,6 +167,7 @@ export class BlazePhoenix {
     this.deadlineSec = opts.deadlineSec ?? 120;
     this.attribution = opts.attribution ?? true;
     this.batchChunk = Math.max(1, Math.min(32, opts.batchChunk ?? 8));
+    this.execCheck = opts.executionCheck ?? true;
     minOutFor(0n, this.slippageBps, 0n); // validates the default early
     checkDeadlineSec(this.deadlineSec);
   }
@@ -359,7 +367,10 @@ export class BlazePhoenix {
     throw this.readError(e, what, details);
   }
 
-  private buildQuote(ctx: Ctx, tIn: ResolvedToken, tOut: ResolvedToken, amountIn: bigint, pv: Preview, fb: Route | undefined, blockNumber?: bigint): Quote {
+  private buildQuote(ctx: Ctx, tIn: ResolvedToken, tOut: ResolvedToken, amountIn: bigint, pv: Preview, fb: Route | undefined, blockNumber?: bigint, x?: ExactReading, tol = this.slippageBps): Quote {
+    const execution = this.execCheck || x !== undefined ? executionCheck(pv, x, tol) : undefined;
+    // The dry-run governs the quote only when it priced the preview's own path.
+    const exactNet = x && !('reverted' in x) && x.samePath && x.net > 0n ? x.net : undefined;
     return {
       chainId: ctx.chainId,
       version: ctx.dep.version,
@@ -371,11 +382,12 @@ export class BlazePhoenix {
       amountIn,
       nativeIn: tIn.native,
       nativeOut: tOut.native,
-      amountOut: pv.netOut,
+      amountOut: exactNet ?? pv.netOut,
+      amountOutBasis: exactNet !== undefined ? 'exact' : 'preview',
       preview: pv,
       route: pv.route,
       ...(fb ? { fallbackRoute: fb } : {}),
-      checks: phoenixCheck(pv, tIn.address, tOut.address),
+      checks: phoenixCheck(pv, tIn.address, tOut.address, execution),
       ...(blockNumber !== undefined ? { blockNumber } : {}),
       quotedAt: Date.now(),
     };
@@ -394,6 +406,22 @@ export class BlazePhoenix {
     }
   }
 
+  /** The dry-run of the same request. A revert is an answer (no fill); any other read error
+   *  leaves it unread (undefined), never invented. */
+  private async readExact(ctx: Ctx, tIn: Address, tOut: Address, amountIn: bigint, blockNumber?: bigint): Promise<RawExact | undefined> {
+    try {
+      const [route, out] = (await ctx.client.readContract({
+        address: ctx.dep.contracts.quoter, abi: QUOTER_ABI, functionName: 'previewPlanExact',
+        args: [tIn, tOut, amountIn], ...(blockNumber !== undefined ? { blockNumber } : {}),
+      })) as unknown as [Route, bigint];
+      if (route.hops.length === 0 || out === 0n) return { reverted: true };
+      return { net: netExactOutput(ctx.dep.version, out), route };
+    } catch (e) {
+      if (e instanceof BaseError && e.walk((c) => c instanceof ContractFunctionRevertedError)) return { reverted: true };
+      return undefined;
+    }
+  }
+
   /** The Quoter's preview, read on your RPC. Throws BlazeError('no_route') when
    *  the Solver finds no executable path. */
   async quote(req: QuoteRequest): Promise<Quote> {
@@ -402,14 +430,22 @@ export class BlazePhoenix {
     const key = `Q|${ctx.chainId}|${ctx.dep.version}|${ctx.dep.contracts.quoter}|${tIn.address}|${tIn.native}|${tOut.address}|${tOut.native}|${amountIn}|${userMinOut}|${req.blockNumber ?? ''}`;
     const cacheable = this.cacheTtlMs > 0 && req.blockNumber === undefined;
     if (cacheable) {
-      const hit = memGet(key, this.cacheTtlMs) as Quote | undefined;
+      const hit = this.memo.get(key, this.cacheTtlMs) as Quote | undefined;
       if (hit) return hit;
     }
-    const q = await singleflight(key, async () => {
-      const { pv, fb } = await this.readPreview(ctx, tIn.address, tOut.address, amountIn, userMinOut, req.blockNumber);
-      return this.buildQuote(ctx, tIn, tOut, amountIn, pv, fb, req.blockNumber);
+    const q = await this.memo.singleflight(key, async () => {
+      // Both reads at one block: the given one, else the head read once. No head, no check: fail closed.
+      let at = req.blockNumber;
+      if (this.execCheck && at === undefined) {
+        try { at = await ctx.client.getBlockNumber(); } catch (e) { this.wrapReadError(e, 'block number'); }
+      }
+      const [{ pv, fb }, x] = await Promise.all([
+        this.readPreview(ctx, tIn.address, tOut.address, amountIn, userMinOut, at),
+        this.execCheck ? this.readExact(ctx, tIn.address, tOut.address, amountIn, at) : Promise.resolve(undefined),
+      ]);
+      return this.buildQuote(ctx, tIn, tOut, amountIn, pv, fb, req.blockNumber, reading(x, pv.route));
     });
-    if (cacheable) memPut(key, q);
+    if (cacheable) this.memo.put(key, q);
     return q;
   }
 
@@ -678,9 +714,10 @@ export class BlazePhoenix {
     let encodedBy: SwapPlan['encodedBy'] = 'sdk';
     let entry: SwapPlan['entry'];
     let minOut: bigint;
-    // exact: both reads pinned to one block, so the dry-run prices the route the calldata executes.
+    // exact or the execution check: both reads pinned to one block, so the dry-run prices the route
+    // the calldata executes. No head, no check: fail closed.
     let at: bigint | undefined;
-    if (req.exact) {
+    if (req.exact || this.execCheck) {
       try { at = await ctx.client.getBlockNumber(); } catch (e) { this.wrapReadError(e, 'block number'); }
     }
     const pin = at !== undefined ? { blockNumber: at } : {};
@@ -706,13 +743,27 @@ export class BlazePhoenix {
     // net of slippageBps, never under the on-chain floor; with exact, also the exact output less
     // the margin and then slippageBps. Unlike the site's pure decode, this read ran on the
     // caller's own RPC, so without a userMinOut the floor is a sound minimum.
+    // Without exact, the dry-run is still read (executionCheck): its net, on the same path,
+    // replaces the preview as the quote the floor comes from (never under the on-chain floor),
+    // and a dry-run with no fill or far under the preview refuses the swap.
+    let xr: ExactReading | undefined;
     const settleMin = async (p: Preview): Promise<bigint> => {
       let floor = minOutFor(p.netOut, slippageBps, p.ironFloor);
       let ceil: bigint | undefined;
       if (req.exact) {
         const ex = await exactRead(p.route);
+        xr = { net: ex, samePath: true };
         ceil = minOutFor(ex, EXACT_MARGIN_BPS, 0n);
         floor = maxBig(floor, minOutFor(ceil, slippageBps, 0n));
+      } else if (this.execCheck) {
+        xr = reading(await this.readExact(ctx, tIn.address, tOut.address, amountIn, at), p.route);
+        if (xr && !('reverted' in xr) && xr.samePath && xr.net > 0n) floor = minOutFor(xr.net, slippageBps, p.ironFloor);
+      }
+      const xc = executionCheck(p, xr, slippageBps);
+      if (xc.verdict === 'danger') {
+        throw new BlazeError('execution_mismatch', xc.note, {
+          details: { previewNetOut: p.netOut.toString(), exactNetOut: xc.exactNetOut?.toString(), gapBps: xc.gapBps },
+        });
       }
       if (userMinOut === 0n) return floor;
       if (userMinOut < floor) {
@@ -791,7 +842,7 @@ export class BlazePhoenix {
       }
     }
 
-    const quote = this.buildQuote(ctx, tIn, tOut, amountIn, pv, fb);
+    const quote = this.buildQuote(ctx, tIn, tOut, amountIn, pv, fb, undefined, xr, slippageBps);
     const plan: SwapPlan = {
       quote, entry, encodedBy, tx, recipient, minOut, deadline, slippageBps, approval,
       unwrapAfter: tOut.native,
@@ -1052,6 +1103,10 @@ const maxBig = (a: bigint, b: bigint) => (a > b ? a : b);
 /** Safety margin applied to exact quotes: the exact-mode minimum stays at least this far under
  *  exactOut, before slippageBps (the same margin the site's decode applies). */
 const EXACT_MARGIN_BPS = 50;
+
+type RawExact = { net: bigint; route: Route } | { reverted: true };
+const reading = (x: RawExact | undefined, preview: Route): ExactReading | undefined =>
+  x === undefined ? undefined : 'reverted' in x ? x : { net: x.net, samePath: samePath(x.route, preview) };
 
 /** Same pools, in the same order and direction: amounts may differ, the path may not. */
 function samePath(a: Route, b: Route): boolean {

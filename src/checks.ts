@@ -4,7 +4,7 @@
 //  fabrication. Fails closed — a route that cannot execute is 'blocked'.
 // =============================================================================
 
-import type { Address, Preview, QuoteChecks, Route, Verdict } from './types.js';
+import type { Address, ExecutionCheck, Preview, QuoteChecks, Route, Verdict } from './types.js';
 
 export const HARD_IMPACT_BPS = 2_000; // 20% — a bad fill
 export const CAUTION_IMPACT_BPS = 200; // 2%
@@ -24,12 +24,54 @@ export function routeIsConsistent(route: Route, tokenIn: Address, tokenOut: Addr
   return h.every((hop) => hop.legs.length > 0);
 }
 
-export function phoenixCheck(pv: Preview, tokenIn: Address, tokenOut: Address): QuoteChecks {
+/** What the dry-run (previewPlanExact) of the same request answered: its net of the protocol
+ *  fee and whether it priced the preview's path, or a revert. Undefined = not read / unreadable. */
+export type ExactReading = { net: bigint; samePath: boolean } | { reverted: true };
+
+/** The preview against the dry-run. No fill in the dry-run while the preview executes, or a
+ *  preview above it at or past the hard line, is danger; a gap beyond toleranceBps (your slippage)
+ *  is caution. Nothing is assumed when the dry-run was not read. */
+export function executionCheck(pv: Preview, x: ExactReading | undefined, toleranceBps: number): ExecutionCheck {
+  if (x === undefined) {
+    return {
+      established: false, verdict: 'not established', toleranceBps,
+      note: 'The dry-run was not read: the quote and the minimum come from the fast preview alone.',
+    };
+  }
+  const net = 'reverted' in x ? 0n : x.net;
+  const samePath = 'reverted' in x ? undefined : x.samePath;
+  const gapBps = net > 0n ? Number(((pv.netOut - net) * 10_000n) / net) : undefined;
+  // Thresholds compare the unrounded gap by cross-multiplication; only the reported gapBps is truncated.
+  const scaledGap = (pv.netOut - net) * 10_000n;
+  const above = (bps: number) => scaledGap > BigInt(bps) * net;
+  const atHardLine = scaledGap >= BigInt(HARD_IMPACT_BPS) * net; // inclusive, as for the price impact
+  const below = (bps: number) => scaledGap < -BigInt(bps) * net;
+  const verdict: Verdict = net === 0n
+    ? (pv.canExecute ? 'danger' : 'blocked')
+    : atHardLine ? 'danger'
+    : above(toleranceBps) || below(toleranceBps) ? 'caution' : 'ok';
+  const note = net === 0n
+    ? 'The dry-run finds no fill for this request while the preview does: do not send.'
+    : above(toleranceBps)
+      ? 'The preview promises more than the dry-run pays: the minimum is set from the dry-run, so the swap reverts rather than under-deliver.'
+      : below(toleranceBps)
+        ? 'The fast preview is conservative here (thin concentrated venue): execution pays more than it shows. The quote and the minimum use the dry-run.'
+        : 'The preview and the dry-run agree within your slippage.';
+  return {
+    established: true, verdict, previewNetOut: pv.netOut, exactNetOut: net,
+    ...(gapBps !== undefined ? { gapBps } : {}), toleranceBps,
+    ...(samePath !== undefined ? { samePath } : {}),
+    note: samePath === false ? `${note} The dry-run priced a different path; the minimum stays on the preview.` : note,
+  };
+}
+
+export function phoenixCheck(pv: Preview, tokenIn: Address, tokenOut: Address, execution?: ExecutionCheck): QuoteChecks {
   const impactBps = Math.min(10_000, Math.max(0, Number(pv.route.expectedImpactBps) || 0));
   const impact: Verdict = impactBps >= HARD_IMPACT_BPS ? 'danger' : impactBps >= CAUTION_IMPACT_BPS ? 'caution' : 'ok';
   const consistent = routeIsConsistent(pv.route, tokenIn, tokenOut);
   const legs = pv.route.hops.reduce((n, h) => n + h.legs.length, 0);
-  const verdict: Verdict = !pv.canExecute || !consistent ? 'blocked' : worst(impact);
+  const xv: Verdict = execution && execution.verdict !== 'not established' ? execution.verdict : 'ok';
+  const verdict: Verdict = !pv.canExecute || !consistent ? 'blocked' : worst(impact, xv);
   return {
     verdict,
     priceImpact: {
@@ -59,6 +101,7 @@ export function phoenixCheck(pv: Preview, tokenIn: Address, tokenOut: Address): 
       reproducible: true,
       note: 'Computed by the contract that settles the swap, read through your own node. Compare against an independent price source to spot depth on venues this route does not read.',
     },
+    ...(execution ? { execution } : {}),
     disclaimer: 'Deterministic checks derived from on-chain state, not financial advice. "blocked" is a real answer — we fail closed rather than guess.',
   };
 }

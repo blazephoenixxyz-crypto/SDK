@@ -40,6 +40,7 @@ export type BlazeErrorCode =
   | 'calldata_mismatch'
   | 'min_implausible'
   | 'min_above_exact'
+  | 'execution_mismatch'
   | 'deployment_unverified'
   | 'reverted'
   | 'wallet_chain_mismatch';
