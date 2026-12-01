@@ -885,3 +885,63 @@ test('[fuzz] walk over getLogs on a node with a log cap commits every log of the
     assert.ok([...seen.values()].every((n) => n === 1), `case ${i}: once each`);
   }
 });
+
+// ---- Review round 3 (CodeRabbit, 2026-12-01) ----
+
+// Mutant: drop `if (topics.length !== row.topics) return null;` in decodeCreation -> a V3 PoolCreated without its fee topic decodes as a venue.
+test('[kinds] a creation log short of (or over) its indexed fields is malformed; each row counts its topics from the signature', () => {
+  const T0 = pad(addr(0xa1)), T1 = pad(addr(0xa2)), V = addr(0xbeef);
+  const v3 = CREATION_EVENTS.find((e) => e.kind === 1 && e.signature.startsWith('PoolCreated(address,address,uint24'))!;
+  const v2 = CREATION_EVENTS.find((e) => e.kind === 0)!;
+  const v3data = `${word(10)}${pad(V).slice(2)}` as Hex;
+  const v2data = `${pad(V)}${word(1).slice(2)}` as Hex;
+  const ok3: RawLog = { address: V, topics: [v3.topic0, T0, T1, word(500)], data: v3data, blockNumber: '0x5', logIndex: '0x0' };
+  assert.ok(decodeCreation(1, ok3), 'a whole V3 PoolCreated decodes');
+  assert.equal(decodeCreation(1, { ...ok3, topics: [v3.topic0, T0, T1] }), null, 'no fee topic: malformed');
+  const ok2: RawLog = { address: V, topics: [v2.topic0, T0, T1], data: v2data, blockNumber: '0x5', logIndex: '0x0' };
+  assert.ok(decodeCreation(0, ok2), 'V2 keeps its three-topic layout');
+  assert.equal(decodeCreation(0, { ...ok2, topics: [v2.topic0, T0, T1, word(1)] }), null, 'a fourth topic is not a V2 PairCreated');
+  // Oracle independent of the row: 1 + parameters - data words.
+  for (const e of CREATION_EVENTS) {
+    const params = e.signature.slice(e.signature.indexOf('(') + 1, -1).split(',').length;
+    assert.equal(e.topics, 1 + params - e.dataWords, e.signature);
+  }
+});
+
+// Mutant: `String(headHex).slice(0, 40)` without scrubUrls first -> the cut URL keeps its userinfo key where the host is read.
+test('[rpc] a malformed head reply is scrubbed whole before its excerpt: a key in the userinfo never reaches the error', async () => {
+  const KEY = '9f8e7d6c5b4a39281706f5e4d3c2b1a0ffee';
+  const rpc: ChainRpc = { request: async (a) => (a.method === 'eth_blockNumber' ? `https://${KEY}@rpc.example.org/` : null) };
+  const err = await resolveTarget(new Meter(), rpc, 64).then(() => null, (e) => e);
+  assert.ok(err instanceof Error, 'a URL is not a block number');
+  assert.ok(!why(err).includes(KEY.slice(0, 12)), why(err));
+  assert.match(why(err), /not a block number/);
+});
+
+// Mutant: drop the logIndex check in getLogs -> two Factory_ logs of one block without logIndex both get index 0 and the second overwrites the first.
+test('[scan] getLogs rejects a log without a valid logIndex (split and retried), an explicit 0 stays valid', async () => {
+  const hub = addr(0x11);
+  const l = (f: number, logIndex?: unknown) => ({ ...factoryLog(hub, addr(f), 0, 5), blockNumber: '0x5', logIndex });
+  const answer = (logs: unknown[]): ChainRpc => ({ request: async () => logs });
+  const src: Source[] = [{ address: hub, kind: HUB_KIND }];
+  for (const bad of [undefined, null, 'x1', '0x', -1, 1.5]) {
+    await assert.rejects(getLogs(new Meter(), answer([l(0xf2, '0x0'), l(0xf3, bad)]), src, 0, 9), /logIndex/, String(bad));
+  }
+  const ok = await getLogs(new Meter(), answer([l(0xf2, 0), l(0xf3, '0x1')]), src, 0, 9);
+  const f = opsOf(src, ok).map((x) => (x.o === 'f' ? `${x.factory}:${x.block}:${x.logIndex}` : x.o));
+  assert.deepEqual(f, [`${addr(0xf2)}:5:0`, `${addr(0xf3)}:5:1`], 'two Factory_ logs of block 5, two identities');
+});
+
+// Mutant: drop the maxPerLot guard in callMany -> a lot size of 0 spins forever (no request starts, the meter cannot stop it).
+// Mutant: drop the `maxPerLot >= 2` guard in readTexts -> readTexts(..., 1) fails in callMany, not by its own name.
+test('[symbols] lot sizes that hold no call are refused before any request; an odd size still reads', async () => {
+  let calls = 0;
+  const rpc: ChainRpc = { request: async () => { calls++; throw new Error('no node'); } };
+  const c: Call[] = [{ to: addr(1), data: '0x01' }];
+  for (const n of [0, -1, 1.5, NaN, Infinity]) await assert.rejects(callMany(new Meter(), rpc, c, 1, n), RangeError, String(n));
+  for (const n of [1, 0, NaN]) await assert.rejects(readTexts(new Meter(), rpc, [addr(1)], 1, n), /readTexts/, String(n));
+  assert.equal(calls, 0, 'no request started');
+  const chain = new FakeChain({ head: 10, tokens: { [addr(0xa1)]: { symbol: { string: 'AAA' }, name: { string: 'A' } }, [addr(0xa2)]: { symbol: { string: 'BBB' }, name: { string: 'B' } }, [addr(0xa3)]: { symbol: { string: 'CCC' }, name: { string: 'C' } } } });
+  const r = await readTexts(new Meter(), chain, [addr(0xa1), addr(0xa2), addr(0xa3)], 10, 5);
+  assert.deepEqual(r.map((x) => x.symbol), ['AAA', 'BBB', 'CCC']);
+});

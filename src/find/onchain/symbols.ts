@@ -19,6 +19,8 @@ export type CallResult = { ok: true; data: Hex } | { ok: false; reason: string }
 /** Run calls at `block`; a lot that errors is split in two until one call is left, which is tried
  *  three times and then answers its error. A budget stop throws MeterStop (the caller keeps what it has). */
 export async function callMany(m: Meter, rpc: ChainRpc, calls: readonly Call[], block: number, maxPerLot = MAX_SUBCALLS): Promise<CallResult[]> {
+  // A lot of no call never advances: the loop below would spin without a request the meter could stop.
+  if (!Number.isSafeInteger(maxPerLot) || maxPerLot < 1) throw new RangeError(`callMany: maxPerLot ${maxPerLot}: a positive integer`);
   const out: CallResult[] = new Array(calls.length);
   const lots: [number, number][] = [];
   for (let i = 0; i < calls.length; i += maxPerLot) lots.push([i, Math.min(calls.length, i + maxPerLot)]);
@@ -102,6 +104,8 @@ export const transportFailed = (x: { status: string; reason?: string }): boolean
 
 /** symbol() and name() of each token at `block`, two subcalls per token. */
 export async function readTexts(m: Meter, rpc: ChainRpc, tokens: readonly Address[], block: number, maxPerLot = MAX_SUBCALLS): Promise<TokenText[]> {
+  // Two subcalls per token: a lot below two holds no token (rounded down to an even size, it would be zero).
+  if (!(maxPerLot >= 2)) throw new RangeError(`readTexts: maxPerLot ${maxPerLot}: at least 2 (two subcalls per token)`);
   const calls: Call[] = tokens.flatMap((t) => [{ to: t, data: SYMBOL }, { to: t, data: NAME }]);
   const r = await callMany(m, rpc, calls, block, maxPerLot - (maxPerLot % 2));
   return tokens.map((t, i) => textOf(t, r[2 * i], r[2 * i + 1], block));

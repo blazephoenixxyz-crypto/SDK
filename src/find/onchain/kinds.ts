@@ -16,19 +16,21 @@ export interface CreationEvent {
   readonly venue: VenueAt;
   /** The data is at least this many 32-byte words long. */
   readonly dataWords: number;
+  /** The log has exactly this many topics (topic0 and one per indexed parameter): a log short of an indexed field is malformed. */
+  readonly topics: number;
 }
 
 export const CREATION_EVENTS: readonly CreationEvent[] = [
   // Uniswap V2 and its forks: data = (pair, allPairs.length).
-  { kind: 0, signature: 'PairCreated(address,address,address,uint256)', topic0: '0x0d3648bd0f6ba80134a33ba9275ac585d9d315f0ad8355cddefde31afa28d0e9', tokenTopics: [1, 2], venue: { word: 0 }, dataWords: 2 },
+  { kind: 0, signature: 'PairCreated(address,address,address,uint256)', topic0: '0x0d3648bd0f6ba80134a33ba9275ac585d9d315f0ad8355cddefde31afa28d0e9', tokenTopics: [1, 2], venue: { word: 0 }, dataWords: 2, topics: 3 },
   // Uniswap V3, PancakeSwap V3, SushiSwap V3: fee indexed, data = (tickSpacing, venue).
-  { kind: 1, signature: 'PoolCreated(address,address,uint24,int24,address)', topic0: '0x783cca1c0412dd0d695e784568c96da2e9c22ff989357a2e8b1d9b2b4e6b7118', tokenTopics: [1, 2], venue: { word: 1 }, dataWords: 2 },
+  { kind: 1, signature: 'PoolCreated(address,address,uint24,int24,address)', topic0: '0x783cca1c0412dd0d695e784568c96da2e9c22ff989357a2e8b1d9b2b4e6b7118', tokenTopics: [1, 2], venue: { word: 1 }, dataWords: 2, topics: 4 },
   // Aerodrome Slipstream: tickSpacing indexed, data = (venue).
-  { kind: 1, signature: 'PoolCreated(address,address,int24,address)', topic0: '0xab0d57f0df537bb25e80245ef7748fa62353808c54d6e528a9dd20887aed9ac2', tokenTopics: [1, 2], venue: { word: 0 }, dataWords: 1 },
+  { kind: 1, signature: 'PoolCreated(address,address,int24,address)', topic0: '0xab0d57f0df537bb25e80245ef7748fa62353808c54d6e528a9dd20887aed9ac2', tokenTopics: [1, 2], venue: { word: 0 }, dataWords: 1, topics: 4 },
   // Solidly (Aerodrome V2, Velodrome V2): stable indexed, data = (venue, allPools.length).
-  { kind: 5, signature: 'PoolCreated(address,address,bool,address,uint256)', topic0: '0x2128d88d14c80cb081c1252a5acff7a264671bf199ce226b53788fb26065005e', tokenTopics: [1, 2], venue: { word: 0 }, dataWords: 2 },
+  { kind: 5, signature: 'PoolCreated(address,address,bool,address,uint256)', topic0: '0x2128d88d14c80cb081c1252a5acff7a264671bf199ce226b53788fb26065005e', tokenTopics: [1, 2], venue: { word: 0 }, dataWords: 2, topics: 4 },
   // Uniswap V4 PoolManager: the venue is the PoolId (topic 1); currency 0 can be native ETH (address 0).
-  { kind: 4, signature: 'Initialize(bytes32,address,address,uint24,int24,address,uint160,int24)', topic0: '0xdd466e674ea557f56295e2d0218a125ea4b4f0f6f3307b95f85e6110838d6438', tokenTopics: [2, 3], venue: { topic: 1 }, dataWords: 5 },
+  { kind: 4, signature: 'Initialize(bytes32,address,address,uint24,int24,address,uint160,int24)', topic0: '0xdd466e674ea557f56295e2d0218a125ea4b4f0f6f3307b95f85e6110838d6438', tokenTopics: [2, 3], venue: { topic: 1 }, dataWords: 5, topics: 4 },
 ];
 
 /** Selectors of the counters a factory of this kind may have; the first that answers one word wins. */
@@ -102,6 +104,7 @@ export function decodeCreation(kind: number, log: RawLog): DecodedVenue | null {
   if (!row) return null;
   const topics = log.topics.map(lower);
   const data = lower(log.data);
+  if (topics.length !== row.topics) return null;
   if (!/^0x([0-9a-f]{64})*$/.test(data) || (data.length - 2) / 64 < row.dataWords) return null;
   const a = asAddress(topics[row.tokenTopics[0]] ?? '');
   const b = asAddress(topics[row.tokenTopics[1]] ?? '');
