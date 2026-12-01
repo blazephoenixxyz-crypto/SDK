@@ -831,7 +831,7 @@ test('[vector] a factory re-listed under a kind with no creation event: the old 
   assert.ok(c.getLogsRanges().slice(n).every(([lo]) => lo > 1000));
 });
 
-// Mutant: index.ts scanSources `if (cut.length > 0) cut.push({ o: 't', after: t.target });` -> removed -> the symbol read at block 960 stays
+// Mutant: index.ts scanSources `if (cut.length > 0 || [...st0.tokens.values()].some((x) => x.readAtBlock > t.target)) cut.push({ o: 't', after: t.target });` -> removed -> the symbol read at block 960 stays
 // after the target went back to 900 (the token still answers to 'old1' and is not read again).
 test('[vector] finalized lowered below a stored tip that keeps its hash: text read above the new target is read again, text read at or below it is kept', async () => {
   const logs = [v2Log(F2, tk(5), tk(6), pair(5), 700)];
@@ -856,6 +856,47 @@ test('[vector] finalized lowered below a stored tip that keeps its hash: text re
   assert.deepEqual((await searchIndex({ chainId: CHAIN, store }, 'new1')).map((m) => [lc(m.token), m.readAtBlock]), [[lc(tk(1)), 900]]);
   assert.deepEqual((await searchIndex({ chainId: CHAIN, store }, 'one5')).map((m) => [lc(m.token), m.readAtBlock]), [[lc(tk(5)), 800]]);
   assert.deepEqual(await searchIndex({ chainId: CHAIN, store }, 'old3'), []);
+});
+
+// Mutant: index.ts scanSources `if (cut.length > 0 || [...st0.tokens.values()].some((x) => x.readAtBlock > t.target))` -> `if (cut.length > 0)`
+// -> no cursor reaches the old target, so nothing is cut: tk(1) keeps the text read at block 1000 ('late') after the index
+// completes at 950, and it is not read again.
+// Mutant: index.ts scanSources `.some((x) => x.readAtBlock > t.target)) cut.push({ o: 't', after: t.target })` -> `.some((x) => x.readAtBlock >= 0)) cut.push({ o: 't', after: -1 })`
+// -> tk(2), read at 900, is read again too: its reading is at block 950, not 900.
+test('[vector] finalized lowered while every cursor stayed below it: text read above the new target is read again, text read at or below it is kept', async () => {
+  const logs = [v2Log(F2, tk(1), tk(2), pair(1), 300)];
+  const c = chain({ logs, counters: { [F2]: 1 }, tokens: { [tk(1)]: { symbol: { string: 'GOOD' } }, [tk(2)]: { symbol: 'revert', name: 'revert' } } });
+  const store = new MemoryStore();
+  const t1 = lc(tk(1)).slice(2);
+  let down = true;
+  const rpc = via(c, (method, params) => {
+    if (down && method === 'eth_call' && JSON.stringify(params).toLowerCase().includes(t1)) throw new Error('503 upstream');
+  });
+  // Run 1 at 900: tk(1)'s reads fail at the transport (unread), tk(2) reverts (read at 900, kept).
+  const d1 = await updateIndex({ chainId: CHAIN, rpc, store, hub: HUB });
+  assert.deepEqual([d1.asOfBlock, d1.tokens.unread, d1.tokens.symbolFailed], [900, 1, 1]);
+  // Run 2 at 1000: every getLogs above 900 fails, so every cursor stays at 900, but the text step reads tk(1) at 1000.
+  down = false;
+  c.o.tokens = { ...c.o.tokens, [tk(1)]: { symbol: { string: 'LATE' } } };
+  c.o.failBlocks = new Map([[901, Infinity]]);
+  c.finalized = 1000;
+  c.head = 1100;
+  const d2 = await updateIndex({ chainId: CHAIN, rpc, store, hub: HUB });
+  assert.match(d2.run!.errors.join('\n'), /walk up/);
+  assert.deepEqual([d2.asOfBlock, cov(d2, HUB)?.toBlock, cov(d2, F2)?.toBlock, cov(d2, F3)?.toBlock, d2.complete], [1000, 900, 900, 900, false]);
+  assert.deepEqual((await searchIndex({ chainId: CHAIN, store }, 'late')).map((m) => [lc(m.token), m.readAtBlock]), [[lc(tk(1)), 1000]]);
+  // Run 3 at 950 (block 1000 keeps its hash, the tips at 900 keep theirs): no cursor is above 950, so none is cut.
+  c.o.failBlocks = undefined;
+  c.o.tokens = { ...c.o.tokens, [tk(1)]: { symbol: { string: 'GOOD' } } };
+  c.finalized = 950;
+  const calls = c.count('eth_call');
+  const d3 = await updateIndex({ chainId: CHAIN, rpc, store, hub: HUB });
+  // One eth_call for the Hub's reads, one for tk(1) read again; tk(2), read at 900, is not asked again.
+  assert.equal(c.count('eth_call') - calls, 2);
+  assert.deepEqual([d3.asOfBlock, d3.complete, d3.run?.errors], [950, true, []]);
+  assert.deepEqual(await searchIndex({ chainId: CHAIN, store }, 'late'), []);
+  assert.deepEqual((await searchIndex({ chainId: CHAIN, store }, 'good')).map((m) => [lc(m.token), m.readAtBlock]), [[lc(tk(1)), 950]]);
+  assert.deepEqual((await searchIndex({ chainId: CHAIN, store }, tk(2))).map((m) => [m.status, m.readAtBlock]), [['FAILED', 900]]);
 });
 
 // Mutant: index.ts step 1 `if (tips.get(cur.anchor.block) === lc(cur.anchor.hash)) {` -> `if (false) {` -> every run rolls the tip 964 (anchored to
