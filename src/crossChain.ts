@@ -436,7 +436,8 @@ export async function crossChainAverage(req: CrossChainAverageRequest): Promise<
     if (depth.status === 'measured' && depth.version !== first.version) {
       return unmeasured(`quoted on deployment ${depth.version}, not on ${first.version}`);
     }
-    if (depth.status === 'measured' && (!first.quoter || depth.quoter !== first.quoter)) {
+    // an address in any letter case: a registry refresh can store the same Quoter in another case
+    if (depth.status === 'measured' && (!first.quoter || depth.quoter?.toLowerCase() !== first.quoter.toLowerCase())) {
       return unmeasured(`quoted on Quoter ${depth.quoter ?? 'unknown'}, not on Quoter ${first.quoter ?? 'unknown'}`);
     }
     return { ...first, depth };

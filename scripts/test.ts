@@ -2399,6 +2399,16 @@ console.log('crossChain · crossChainPrice / crossChainAverage (RPC)');
     eq('crossChainAverage: with no Quoter named the depth is not measured, and says why',
       [u.chains[0]!.status, u.chains[0]!.depth!.status, u.chains[0]!.depth!.priceUsd, /Quoter unknown, not on Quoter unknown/.test(u.chains[0]!.depth!.reason ?? '')],
       ['measured', 'not_measured', null, true]);
+    // a registry refresh that rewrites the same Quoter in another letter case: the same address, still the same Quoter
+    n = 0;
+    const recased = Object.create(client) as BlazePhoenix;
+    recased.usdValue = async (req) => {
+      const v = await client.usdValue(req);
+      return n++ === 0 ? { ...v, quoter: v.quoter!.toLowerCase() as Address } : { ...v, quoter: `0x${v.quoter!.slice(2).toUpperCase()}` as Address };
+    };
+    const rc = await crossChainAverage({ client: recased, chains: [{ ...entries[0]!, depthAmountIn: A2 }] });
+    eq('crossChainAverage: the same Quoter in another letter case keeps the depth measured',
+      [/[a-f]/.test(DEP[8453]!.quoter.slice(2).toLowerCase()), n, rc.chains[0]!.depth!.status, rc.chains[0]!.depth!.reason ?? null], [true, 2, 'measured', null]);
   }
   {
     // mutant G2: the size check left to after the reads; G3: client and rpc both accepted; G12: maxSkew < 0 checked after the reads
