@@ -14,9 +14,12 @@
 ### Remote JSON bodies are capped
 
 - The deployment registry document and the findToken third-party sources (CoinGecko, Dexscreener)
-  now refuse a body past 2,000,000 chars (`body over 2000000 chars`), the cap the third-party
+  now refuse a body past 2,000,000 bytes (`body over 2000000 bytes`), the cap the third-party
   signals already had. A streamed body is cancelled as soon as it passes the cap; before, it was read
   whole until the deadline. A transport with no stream reader is read through `text()`, not `json()`.
+- The cap counts bytes as received (UTF-8), the unit of the API and the MCP, for these readers and
+  for the third-party signals, which counted UTF-16 chars before: a multibyte body now reaches the
+  cap sooner (up to half as many chars).
 
 ### CodeRabbit review fixes: findToken (on-chain index, third-party sources) and crossChainAverage
 

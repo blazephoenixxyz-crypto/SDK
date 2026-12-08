@@ -118,14 +118,14 @@ export async function resilientFetch(
   throw lastErr instanceof Error ? lastErr : new Error('request failed');
 }
 
-/** How much of an untrusted JSON document is held before it is refused, in chars (UTF-16 units of
- *  the decoded text). The one cap for every remote document: readJson and the third-party reader. */
-export const MAX_BODY_CHARS = 2_000_000;
-const overCap = () => new Error(`body over ${MAX_BODY_CHARS} chars`);
+/** How much of an untrusted JSON document is held before it is refused, in bytes as received (the
+ *  unit of the API and the MCP). The one cap for every remote document: readJson and the third-party reader. */
+export const MAX_BODY_BYTES = 2_000_000;
+const overCap = () => new Error(`body over ${MAX_BODY_BYTES} bytes`);
 
 /** Read a JSON body within `ms`. resilientFetch stops its timer at the headers, so a source that
  *  stalls its body would otherwise hold the caller with no deadline. A non-2xx answer is not read:
- *  its body is cancelled so the connection is released. A body past MAX_BODY_CHARS is refused by
+ *  its body is cancelled so the connection is released. A body past MAX_BODY_BYTES is refused by
  *  name; a streamed one is cancelled as soon as it passes the cap, before the rest is downloaded. */
 export async function readJson(res: Response, ms: number): Promise<unknown> {
   if (!res.ok) {
@@ -137,20 +137,22 @@ export async function readJson(res: Response, ms: number): Promise<unknown> {
   if (!reader) {
     // A transport with no stream reader is read whole: the cap still decides what is parsed.
     const whole = await res.text();
-    if (whole.length > MAX_BODY_CHARS) throw overCap();
+    if (new TextEncoder().encode(whole).length > MAX_BODY_BYTES) throw overCap();
     return JSON.parse(whole) as unknown;
   }
   const body = (async () => {
     const dec = new TextDecoder();
     let text = '';
+    let bytes = 0;
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
-      text += dec.decode(value, { stream: true });
-      if (text.length > MAX_BODY_CHARS) {
+      bytes += value.byteLength;
+      if (bytes > MAX_BODY_BYTES) {
         reader.cancel().catch(() => {});
         throw overCap();
       }
+      text += dec.decode(value, { stream: true });
     }
     return JSON.parse(text + dec.decode()) as unknown;
   })();
