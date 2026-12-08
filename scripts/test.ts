@@ -16,7 +16,7 @@ import {
 import { EMBEDDED_DEPLOYMENTS, featuresOf, matchesSelector } from '../src/deployments.js';
 import { Registry } from '../src/registry.js';
 import { fromCoinGecko } from '../src/find/sources.js';
-import { RpcRouter, isAllowedRpcUrl, redact, rpcFromEnv, scrubUrls } from '../src/rpc.js';
+import { RpcRouter, isAllowedRpcUrl, redact, rpcFromEnv, scrubUrls, transportFrom } from '../src/rpc.js';
 import {
   decodeSwapExactIn, encodeSwapExactIn, minOutFor, tightenMinOut, verifySwapExactIn,
 } from '../src/calldata.js';
@@ -29,6 +29,7 @@ import {
   type QuotedDepthPoint, type QuotedPriceAggregate, type QuotedPricePoint,
 } from '../src/crossChain.js';
 import { MULTICALL3, MULTICALL3_ABI, USD_MAX_VIAS, usdFromVias, usdReferenceSizes, type UsdReadings } from '../src/usd.js';
+import { MARK as SECRET_MARK, SHORT as SECRET_SHORT, redactSecrets } from '../src/redact.js';
 import type { Address, Hex, Hop, Preview, Route } from '../src/types.js';
 
 let passed = 0, failed = 0;
@@ -2987,6 +2988,37 @@ console.log('thirdParty');
     check('tp quote carries no third-party field', !/stockguard|proofofstock|thirdParty|navUsd/i.test(base));
     eq('tp no fetch during quote', tripped, 0);
   }
+}
+
+{
+  // A node may print the configured key without the URL shape scrubUrls looks for: without its scheme,
+  // or the key alone. Every URL the SDK is configured with is known, so it is taken out by value.
+  // Last in this file: the known URLs are process-wide, and this one has short segments ("v2").
+  // Red on 4b47e46 (the key stayed in the message and in every cause). Mutants: scrubUrls skips the
+  // known-secret pass (red: both rows and the scrubUrls eq); BlazeError keeps its message as given
+  // (red: both rows); urlTransport does not remember its URL (red: both rows and the scrubUrls eq).
+  const KEY = 'k3yS3cr3tAbCdEf';
+  transportFrom(`https://rpc.example.org/v2/${KEY}`);
+  for (const [name, text] of [['url without scheme', `POST rpc.example.org/v2/${KEY}: 401`], ['bare key', `invalid key ${KEY}`]]) {
+    const e = new BlazeError('rpc_error', text, { cause: new Error(text, { cause: text }) });
+    const chain: string[] = [e.message];
+    for (let c: unknown = e.cause; c !== undefined; c = c instanceof Error ? c.cause : undefined) chain.push(c instanceof Error ? c.message : String(c));
+    check(`a configured RPC key leaves no error text (${name})`, chain.length === 3 && chain.every((m) => !m.toLowerCase().includes(KEY.toLowerCase())), chain.join(' | '));
+  }
+  eq('scrubUrls takes a configured key out by value', scrubUrls(`invalid key ${KEY}`), 'invalid key [redacted]');
+}
+{
+  // The vectors shared with the Hermes plugin and the MCP server (same bytes, same sha256), redact layer:
+  // every expected answer, null where the text is withheld. The seal layer answers a question the SDK
+  // does not ask (sealing whole answers), so its cases are counted, not run.
+  // Green-only (the function is new). Mutants: drop F3 from FORMS (red: escaped slashes, json-escaped
+  // query value); `if (false)` for the SHORT credential check (red: both withhold rows).
+  const raw = readFileSync(new URL('../test/fixtures/scrub-vectors.json', import.meta.url));
+  eq('scrub vectors: same bytes as Hermes and MCP', createHash('sha256').update(raw).digest('hex'), 'a9c93336dee2cdeb43e42441a26fd7d2c2d8e1a74ea9062baa75d63186d03d5a');
+  const V = JSON.parse(raw.toString('utf8')) as { short: number; mark: string; cases: { name: string; layer: string; secrets: string[]; text: string; expect: string | null }[] };
+  eq('scrub vectors: short length and mark', [V.short, V.mark], [SECRET_SHORT, SECRET_MARK]);
+  eq('scrub vectors: 37 redact and 12 seal cases', [V.cases.filter((c) => c.layer === 'redact').length, V.cases.filter((c) => c.layer === 'seal').length], [37, 12]);
+  for (const c of V.cases.filter((x) => x.layer === 'redact')) eq(`scrub vector: ${c.name}`, redactSecrets(c.text, c.secrets), c.expect);
 }
 
 console.log(`\n${failed === 0 ? '✅' : '❌'} ${passed} passed, ${failed} failed\n`);

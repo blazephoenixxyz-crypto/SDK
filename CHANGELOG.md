@@ -11,6 +11,16 @@
   ladder needs it from the first); one when `decimals()` fails and the direct route touches no other
   token. The bound stays at most 4.
 
+### Error texts: configured RPC keys taken out by value
+
+- Every RPC URL the SDK is configured with is now taken out of every error text (`BlazeError.message`,
+  its `cause` chain and every text `scrubUrls` cleans) by value, in any shape a node prints it: without
+  the scheme, the host alone, a path segment, a query value, user or password, the key alone, upper
+  case, slash-escaped, split by an invisible character. Before, only text shaped like a URL was scrubbed.
+- The rule is the one of the Hermes plugin and the MCP server, pinned by the same 37 redact vectors
+  (`test/fixtures/scrub-vectors.json`). When a configured URL has a query value, user, password or
+  fragment under 4 characters, it cannot be taken out safely: the text is withheld and the `code` stays.
+
 ### CodeRabbit review fixes: findToken (on-chain index, third-party sources) and crossChainAverage
 
 - `Discovery.target.confirmationsKnown` (new, optional): `indexStatus` now reports the confirmation
