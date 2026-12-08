@@ -663,6 +663,15 @@ console.log('calldata');
   bad('minimum loosened → refused', encodeSwapExactIn(route, 10n ** 18n, 1n, ME, dl));
   bad('route differs from preview → refused', encodeSwapExactIn(mkRoute(WETH, USDC, 10n ** 18n, 1n), 10n ** 18n, 2_700_000_000n, ME, dl));
   bad('route to another token → refused', encodeSwapExactIn(mkRoute(WETH, EVIL, 10n ** 18n, 3_000_000_000n), 10n ** 18n, 2_700_000_000n, ME, dl), { ...want, route: undefined as never });
+  bad('minimum one wei under the floor → refused', encodeSwapExactIn(route, 10n ** 18n, 2_699_999_999n, ME, dl));
+  // A missing minOutAtLeast compared as `bigint < undefined`, which is false: bytes with a 1 wei minimum verified.
+  // Only a bigint is a floor; a number or a string is refused too, even when it would compare right.
+  // Red on 4b47e46 (undefined and null passed the 1 wei bytes; the number and the string passed). Mutant: drop the
+  // typeof bigint check on minOutAtLeast in verifySwapExactIn (red: these four lines).
+  const oneWei = encodeSwapExactIn(route, 10n ** 18n, 1n, ME, dl);
+  for (const [m, data] of [[undefined, oneWei], [null, oneWei], [2_700_000_000, honest], ['2700000000', honest]] as [unknown, Hex][]) {
+    bad(`minOutAtLeast ${JSON.stringify(m) ?? 'undefined'} → refused`, data, { ...want, minOutAtLeast: m as never });
+  }
   const tight = tightenMinOut(honest, 2_900_000_000n);
   const td = decodeSwapExactIn(tight);
   eq('tightenMinOut keeps route, raises minimum', [td.userMinOut, td.recipient, td.amountIn], [2_900_000_000n, ME, 10n ** 18n]);
@@ -681,6 +690,19 @@ console.log('checks');
   eq('danger ≥ 20%', phoenixCheck(mkPreview({ ...r, expectedImpactBps: 2_500n }), WETH, USDC).verdict, 'danger');
   eq('blocked when it cannot execute', phoenixCheck(mkPreview(r, 0n, false), WETH, USDC).verdict, 'blocked');
   eq('blocked when the route goes elsewhere', phoenixCheck(mkPreview(r), WETH, EVIL).verdict, 'blocked');
+  // Only canExecute === true executes: a caller-built Preview with 'false', 'true' or 1 read as truthy and came back ok.
+  // Red on 4b47e46 ('false', 'true' and 1: verdict and priceImpact ok). Mutants: `pv.canExecute !== true` back to
+  // `!pv.canExecute` in phoenixCheck (red: verdict); `pv.canExecute === true ?` back to `pv.canExecute ?` (red: priceImpact).
+  for (const ce of ['false', 'true', 1, undefined]) {
+    const c = phoenixCheck({ ...mkPreview(r), canExecute: ce as never }, WETH, USDC);
+    eq(`canExecute ${JSON.stringify(ce) ?? 'undefined'} → blocked (verdict, priceImpact)`, [c.verdict, c.priceImpact.verdict], ['blocked', 'blocked']);
+  }
+  const ok = phoenixCheck(mkPreview(r), WETH, USDC);
+  eq('canExecute true → not blocked (control)', [ok.verdict, ok.priceImpact.verdict], ['ok', 'ok']);
+  // The same read in executionCheck: a reverted dry-run is danger only for a preview that executes.
+  // Red on 4b47e46 ('false': danger). Mutant: `pv.canExecute === true ?` back to `pv.canExecute ?` in executionCheck (red).
+  const xr = (ce: unknown) => executionCheck({ netOut: 1n, canExecute: ce } as unknown as Preview, { reverted: true }, 50).verdict;
+  eq("executionCheck(reverted): canExecute 'false', 1 → blocked; true → danger", [xr('false'), xr(1), xr(true)], ['blocked', 'blocked', 'danger']);
 }
 
 // ── errors ───────────────────────────────────────────────────────────────────

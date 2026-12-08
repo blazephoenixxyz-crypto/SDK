@@ -47,7 +47,7 @@ export function executionCheck(pv: Preview, x: ExactReading | undefined, toleran
   const atHardLine = scaledGap >= BigInt(HARD_IMPACT_BPS) * net; // inclusive, as for the price impact
   const below = (bps: number) => scaledGap < -BigInt(bps) * net;
   const verdict: Verdict = net === 0n
-    ? (pv.canExecute ? 'danger' : 'blocked')
+    ? (pv.canExecute === true ? 'danger' : 'blocked')
     : atHardLine ? 'danger'
     : above(toleranceBps) || below(toleranceBps) ? 'caution' : 'ok';
   const note = net === 0n
@@ -71,12 +71,13 @@ export function phoenixCheck(pv: Preview, tokenIn: Address, tokenOut: Address, e
   const consistent = routeIsConsistent(pv.route, tokenIn, tokenOut);
   const legs = pv.route.hops.reduce((n, h) => n + h.legs.length, 0);
   const xv: Verdict = execution && execution.verdict !== 'not established' ? execution.verdict : 'ok';
-  const verdict: Verdict = !pv.canExecute || !consistent ? 'blocked' : worst(impact, xv);
+  // Only `true` executes: a caller-built Preview with canExecute 'false' or 1 is truthy.
+  const verdict: Verdict = pv.canExecute !== true || !consistent ? 'blocked' : worst(impact, xv);
   return {
     verdict,
     priceImpact: {
       bps: impactBps,
-      verdict: pv.canExecute ? impact : 'blocked',
+      verdict: pv.canExecute === true ? impact : 'blocked',
       hardLineBps: HARD_IMPACT_BPS,
       cautionBps: CAUTION_IMPACT_BPS,
       note: 'Governing price impact of the on-chain route. At or above the hard line this is a bad fill.',

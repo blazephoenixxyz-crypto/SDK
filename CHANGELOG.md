@@ -24,6 +24,13 @@
   before, its `netOut` was measured and could set `usdValue` (the minimum over the vias).
 - `UsdLegReading.canExecute` (new, optional): `usdFromVias` refuses a leg with `canExecute: false`;
   readings without the field are measured as before.
+### verifySwapExactIn and phoenixCheck fail closed on malformed input
+
+- `verifySwapExactIn` refuses (`calldata_mismatch`) when `minOutAtLeast` is missing or not a bigint.
+  `bigint < undefined` is false, so bytes with a 1 wei minimum verified when the floor was absent.
+- `phoenixCheck` blocks unless `canExecute === true` (verdict and `priceImpact.verdict`): a caller-built
+  Preview with `canExecute: 'false'` or `1` was truthy and came back `ok`. The execution check's
+  reverted-dry-run branch reads it the same way (`blocked`, not `danger`).
 
 ### CodeRabbit review fixes: findToken (on-chain index, third-party sources) and crossChainAverage
 
