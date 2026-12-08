@@ -31,6 +31,12 @@
 - `phoenixCheck` blocks unless `canExecute === true` (verdict and `priceImpact.verdict`): a caller-built
   Preview with `canExecute: 'false'` or `1` was truthy and came back `ok`. The execution check's
   reverted-dry-run branch reads it the same way (`blocked`, not `danger`).
+### Third-party signals: provider text is sanitized and capped
+
+- `stockGuardNav` and `proofOfStockIssuer` pass every provider string through `tokenText`: invisible
+  and control characters (bidi overrides included) become a space, line breaks and runs of spaces
+  collapse to one, and the text is capped with a trailing `…`. `symbol`, `issuer`, `checkedAt` and
+  `imitatesSymbol` (also in the impostor `headline`) at 64 chars, `providerDisclaimer` at 200.
 
 ### CodeRabbit review fixes: findToken (on-chain index, third-party sources) and crossChainAverage
 
