@@ -108,6 +108,32 @@ test('[vector] no code at the address: hasCode false, no depth pretended, nothin
   assert.equal(f.calls.usdValue, 0);
 });
 
+// Red on 4b47e46 (WARNINGS.mostLiquid was always first: "the most liquid by measured depth" with no depth measured).
+// Mutant: index.ts `const ranked = candidates[0]?.depth.status === 'MEASURED'` -> `const ranked = true` (red: the
+// labels deepEqual, the first candidate is labelled). Mutant: `ranked ? [WARNINGS.mostLiquid] : candidates.length ? [...] : []` ->
+// `ranked ? [WARNINGS.mostLiquid] : []` (red: warnings[0] is not depthNotMeasured); -> `ranked ? [...] : [WARNINGS.depthNotMeasured]`
+// (red: the no-candidate assertion).
+test('[vector] no candidate depth measured: no "most liquid" warning nor label, a warning says nothing was measured', async () => {
+  const a = addr(0x8002), b = addr(0x8003);
+  const f = fakeReader({ [lower(a)]: tok('PEPE', venue(0x8102, 0, 1000n), { code: false }), [lower(b)]: tok('PEPE', venue(0x8103, 0, 2000n), { code: false }) });
+  const r = await findToken({ sources: 'centralized', query: 'PEPE', chainId: 8453, reader: f.reader, fetch: fakeFetch({ cg: { coins: [], details: {} }, dex: { pairs: [dexPair(a, 'PEPE'), dexPair(b, 'PEPE')] } }) });
+  assert.equal(r.candidates.length, 2);
+  assert.deepEqual(r.candidates.map((c) => [c.depth.status, c.label]), [['NOT_MEASURED', undefined], ['NOT_MEASURED', undefined]]);
+  assert.ok(!r.warnings.includes(WARNINGS.mostLiquid));
+  assert.equal(r.warnings[0], WARNINGS.depthNotMeasured);
+  // One measured candidate among them: the measured warning comes back, first, and the other one is gone.
+  const m = addr(0x8004);
+  const g = fakeReader({ [lower(a)]: tok('PEPE', venue(0x8102, 0, 1000n), { code: false }), [lower(m)]: tok('PEPE', venue(0x8104, 0, 1000n)) });
+  const s = await findToken({ sources: 'centralized', query: 'PEPE', chainId: 8453, reader: g.reader, fetch: fakeFetch({ cg: { coins: [], details: {} }, dex: { pairs: [dexPair(a, 'PEPE'), dexPair(m, 'PEPE')] } }) });
+  assert.deepEqual(s.candidates.map((c) => [c.address, c.depth.status, c.label]), [[m, 'MEASURED', 'most liquid'], [a, 'NOT_MEASURED', undefined]]);
+  assert.equal(s.warnings[0], WARNINGS.mostLiquid);
+  assert.ok(!s.warnings.includes(WARNINGS.depthNotMeasured));
+  // No candidate at all: neither warning speaks of a first candidate.
+  const none = await findToken({ sources: 'centralized', query: 'PEPE', chainId: 8453, reader: g.reader, fetch: fakeFetch({ cg: { coins: [], details: {} }, dex: { pairs: [] } }) });
+  assert.equal(none.candidates.length, 0);
+  assert.ok(!none.warnings.includes(WARNINGS.mostLiquid) && !none.warnings.includes(WARNINGS.depthNotMeasured));
+});
+
 // Mutants: `>` -> `>=` in reach (100 and 500 excluded); impactBps rounded down (3333 instead of 3334).
 test('[range] 1% and 5% thresholds at +-1 bps, impact rounded up', () => {
   const rung = (usdSize: number, impact: number | null): DepthRung => ({ usdSize, amountIn: BigInt(usdSize), usdOut: impact === null ? null : BigInt(usdSize), impactBps: impact });

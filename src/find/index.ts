@@ -39,6 +39,8 @@ export const V4_KINDS: readonly number[] = [4, 8];
 
 export const WARNINGS = {
   mostLiquid: 'The first candidate is the most liquid by measured depth. It is not "official": no list here is.',
+  /** No candidate's depth was measured (the first is NOT_MEASURED, so all are): nothing is ranked by liquidity. */
+  depthNotMeasured: 'No candidate\'s depth was measured (NOT_MEASURED): none is labelled most liquid, and their order says nothing about liquidity.',
   /** n candidates read this ticker; `unread` candidates with code (or not known to have none) had no symbol read. */
   /** n among the candidates read; `uninspected`: proposed addresses left out (maxCandidates, the 0.1% floor), never read. */
   dyor: (n: number, unread = 0, uninspected = 0) => {
@@ -478,13 +480,15 @@ export async function findToken(req: FindTokenRequest): Promise<FindTokenResult>
   const d = onchain?.discovery ?? null;
   // Most liquid of what the index covered: an incomplete or failed index cannot say more.
   const complete = mode === 'centralized' || d?.complete === true;
-  if (candidates[0]?.depth.status === 'MEASURED') candidates[0].label = complete ? 'most liquid' : 'most liquid of those found';
+  // Depth sorts first, so a first candidate not MEASURED means none is: no candidate is ranked by liquidity.
+  const ranked = candidates[0]?.depth.status === 'MEASURED';
+  if (ranked) candidates[0].label = complete ? 'most liquid' : 'most liquid of those found';
 
   const q = skeleton(query);
   const sameTicker = candidates.filter((c) => c.symbol !== null && skeleton(c.symbol) === q).length;
   // Absent is not zero: a symbol not read is counted apart, never as another ticker.
   const unread = candidates.filter((c) => c.symbol === null && c.hasCode !== false).length;
-  const warnings: string[] = [WARNINGS.mostLiquid, WARNINGS.dyor(sameTicker, unread, byAddr.size - picked.length), WARNINGS.notSafety, WARNINGS.liquidityVsDepth];
+  const warnings: string[] = [...(ranked ? [WARNINGS.mostLiquid] : candidates.length ? [WARNINGS.depthNotMeasured] : []), WARNINGS.dyor(sameTicker, unread, byAddr.size - picked.length), WARNINGS.notSafety, WARNINGS.liquidityVsDepth];
   if (mode !== 'centralized') warnings.push(WARNINGS.notEndorsed);
   if (mode !== 'onchain') warnings.push(WARNINGS.trust, WARNINGS.thirdParties);
   if (d && !d.complete) warnings.push(WARNINGS.coverage(covered(d)));

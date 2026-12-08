@@ -59,6 +59,19 @@
   is one point, N blocks on (block B+4+N, N in `conditions.blocksLater`, `XrayInput.N`, default
   100), and that a tax or limit that turns on by block or time after it, or only in between, is not
   measured. The measurement is unchanged; `llms.txt` says the same.
+### findToken: a stopped index run is never complete
+
+- `discovery.complete` is now `false` whenever this run stopped on its budget (`budgetMs` or
+  `maxRequests`), as `FindTokenRequest` documents. It came from the stored snapshot alone, so a run
+  stopped over an index completed earlier reported `complete: true`, labelled the first candidate
+  `most liquid` and left out the coverage warning. `indexStatus` (no run) is unchanged.
+
+### findToken: "most liquid" only when a depth was measured
+
+- `WARNINGS.mostLiquid` ("the most liquid by measured depth") is now given only when the first
+  candidate's depth is `MEASURED`. When no candidate's depth was measured, the new
+  `WARNINGS.depthNotMeasured` takes its place (none is labelled, the order says nothing about
+  liquidity); with no candidate, neither is given.
 
 ## 1.9.0 — Phoenix Check: execution cross-check; optional third-party signals
 
