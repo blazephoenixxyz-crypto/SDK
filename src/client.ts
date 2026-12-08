@@ -708,12 +708,20 @@ export class BlazePhoenix {
     const ctx = await this.ctx(req);
     const { tIn, tOut, amountIn, userMinOut } = await this.pair(ctx, req);
     if (!req.recipient || !HEX_ADDR.test(req.recipient)) throw new BlazeError('bad_request', 'recipient must be a 0x address');
+    // The zero address passes HEX_ADDR, and a swap to it burns the output.
+    if (/^0x0{40}$/.test(req.recipient)) throw new BlazeError('bad_request', 'recipient must not be the zero address');
     const recipient = getAddress(req.recipient);
     if (req.from !== undefined && !HEX_ADDR.test(req.from)) throw new BlazeError('bad_request', 'from must be a 0x address');
     const from = req.from ? getAddress(req.from) : undefined;
     const slippageBps = req.slippageBps ?? this.slippageBps;
     minOutFor(0n, slippageBps, 0n); // validate
-    const deadline = req.deadline ?? BigInt(Math.floor(Date.now() / 1000) + checkDeadlineSec(req.deadlineSec ?? this.deadlineSec));
+    // An absolute deadline gets deadlineSec's 3600 s ceiling: a past one only reverts, a far one keeps
+    // a signed swap executable for as long. One clock read for both paths.
+    const now = BigInt(Math.floor(Date.now() / 1000));
+    if (req.deadline != null && (typeof req.deadline !== 'bigint' || req.deadline <= now || req.deadline > now + BigInt(MAX_DEADLINE_SEC))) {
+      throw new BlazeError('bad_request', `deadline must be a bigint in unix seconds within the next ${MAX_DEADLINE_SEC} s`);
+    }
+    const deadline = req.deadline ?? now + BigInt(checkDeadlineSec(req.deadlineSec ?? this.deadlineSec));
     const mode = req.mode ?? 'route';
     const { features } = ctx;
     const router = ctx.dep.contracts.router;
@@ -1112,8 +1120,10 @@ function assertExecutable(pv: Preview, tokenIn: Address, tokenOut: Address, call
   }
 }
 
+const MAX_DEADLINE_SEC = 3_600;
+
 function checkDeadlineSec(n: number): number {
-  if (!Number.isInteger(n) || n < 10 || n > 3_600) {
+  if (!Number.isInteger(n) || n < 10 || n > MAX_DEADLINE_SEC) {
     throw new BlazeError('bad_request', 'deadlineSec must be an integer between 10 and 3600');
   }
   return n;

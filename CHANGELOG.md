@@ -37,6 +37,13 @@
   and control characters (bidi overrides included) become a space, line breaks and runs of spaces
   collapse to one, and the text is capped with a trailing `…`. `symbol`, `issuer`, `checkedAt` and
   `imitatesSymbol` (also in the impostor `headline`) at 64 chars, `providerDisclaimer` at 200.
+### buildSwap: zero recipient and absolute deadline window
+
+- `buildSwap` refuses `recipient` 0x0000000000000000000000000000000000000000 (`bad_request`): it passes
+  the address pattern, and a swap to it burns the output. The API already refuses it.
+- An absolute `deadline` must be a bigint with now < deadline <= now + 3600 s (the 3600 s ceiling of
+  `deadlineSec`); otherwise `bad_request`. A past or zero deadline only reverts on-chain, and a far one kept
+  a signed swap executable for as long.
 
 ### CodeRabbit review fixes: findToken (on-chain index, third-party sources) and crossChainAverage
 
