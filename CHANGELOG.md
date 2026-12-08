@@ -66,6 +66,7 @@
   other order a remembered URL that is a prefix of the quoted one (`https://rpc.example.org` against
   `https://rpc.example.org/v2/KEY`) left `[redacted]/v2/KEY`, which no longer reads as a URL.
 - `BlazeError` runs `scrubUrls` on its message (it ran only the remembered values), so a transport error's first line quoted by `rpc_error` (read errors, `simulate`) no longer prints a key under a remembered prefix.
+- Untrusted node and token text (`simulate`'s `ok:false` reason, a decoded `Error(string)` reason) now runs `scrubUrls` before it is cleaned and capped, so an RPC URL quoted there no longer prints its key.
 ### Remote JSON bodies are capped
 
 - The deployment registry document and the findToken third-party sources (CoinGecko, Dexscreener)
