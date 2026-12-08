@@ -22,9 +22,10 @@ function scrubCause(c: unknown, depth = 0): unknown {
 }
 
 /** Text that came from outside (a token's revert reason): printable ASCII only, one line, capped.
- *  It is shown to people and agents, so it never carries control characters or a long payload. */
+ *  It is shown to people and agents, so it never carries control characters, a long payload or an
+ *  RPC key (URLs scrubbed first, before the cut can split one). */
 export function untrustedText(t: string | undefined, max = 120): string {
-  return (t ?? '').replace(/[^\x20-\x7e]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+  return scrubUrls(t ?? '').replace(/[^\x20-\x7e]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
 }
 
 export type BlazeErrorCode =
@@ -50,7 +51,7 @@ export class BlazeError extends Error {
   readonly details?: Record<string, unknown>;
   readonly revert?: DecodedError;
   constructor(code: BlazeErrorCode, message: string, opts: { details?: Record<string, unknown>; revert?: DecodedError; cause?: unknown } = {}) {
-    super(message, opts.cause !== undefined ? { cause: scrubCause(opts.cause) } : undefined);
+    super(scrubUrls(message), opts.cause !== undefined ? { cause: scrubCause(opts.cause) } : undefined);
     this.name = 'BlazeError';
     this.code = code;
     this.details = opts.details;

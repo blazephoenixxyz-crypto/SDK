@@ -251,6 +251,42 @@ test('[vector] partial index (maxRequests): first candidate is the most liquid o
   assert.match(r.sources[0].note ?? '', /index run stopped \(requests\)/);
 });
 
+// Red on 4b47e46 (complete came from the stored snapshot only: a run stopped by its budget over a complete store said
+// complete, 'most liquid', and no coverage warning). Mutant: onchain/index.ts discovery `&& !run?.stopped` dropped
+// (red: the `complete, false` assertion of the budget run).
+test('[vector] a run stopped by its budget (time or requests) leaves discovery.complete false, even over a complete stored index', async () => {
+  const w = world([{ n: 1, usdcBalance: 1_000n * E6, depthUsd: 100_000n }]);
+  const whole = await find(w);
+  assert.deepEqual([whole.discovery!.run!.stopped, whole.discovery!.complete, whole.candidates[0].label], [null, true, 'most liquid']);
+  assert.ok(!whole.warnings.some((x) => x.startsWith('On-chain coverage is incomplete')));
+  for (const [cap, reason] of [[{ budgetMs: 0 }, 'budget'], [{ maxRequests: 1 }, 'requests']] as const) {
+    const r = await find(w, cap);
+    assert.equal(r.discovery!.run!.stopped, reason, reason);
+    assert.equal(r.discovery!.complete, false, reason);
+    assert.equal(r.candidates[0].depth.status, 'MEASURED', reason);
+    assert.equal(r.candidates[0].label, 'most liquid of those found', reason);
+    assert.ok(r.warnings.includes(WARNINGS.coverage('0..900')), reason);
+  }
+  // The stored index is untouched by the stopped runs: the next run with no cap is complete again.
+  const again = await find(w);
+  assert.deepEqual([again.discovery!.run!.stopped, again.discovery!.complete, again.candidates[0].label], [null, true, 'most liquid']);
+});
+
+// Red on 115c888 (an incomplete index with no depth measured still said "the first candidate is the most liquid of
+// those found"). Mutant: src/find/index.ts coverage push passes `true` for ranked (red: the no-liquidity-claim row).
+test('[vector] incomplete index and no depth measured: the coverage warning stays, with no liquidity claim', async () => {
+  const w = world([{ n: 1, usdcBalance: 1_000n * E6, depthUsd: 100_000n }]);
+  await find(w); // a complete stored index, then a run stopped by its budget over it
+  const r = await find({ ...w, reader: { ...w.reader, hasCode: async () => false } }, { budgetMs: 0 });
+  assert.equal(r.discovery!.complete, false);
+  assert.ok(r.candidates.length > 0);
+  assert.notEqual(r.candidates[0].depth.status, 'MEASURED');
+  assert.equal(r.candidates[0].label, undefined);
+  assert.ok(r.warnings.some((x) => x.startsWith('No candidate\'s depth was measured')), 'depthNotMeasured');
+  assert.ok(r.warnings.some((x) => x.startsWith('On-chain coverage is incomplete (blocks 0..900;')), 'coverage warning kept');
+  assert.ok(!r.warnings.some((x) => x.includes('most liquid of those found')), 'no liquidity claim');
+});
+
 // Mutant: drop the none-found warning.
 test('[vector] zero candidates on chain: the covered range is named, not found is not "does not exist"', async () => {
   const r = await find(world([{ n: 1, usdcBalance: 1n, depthUsd: 1000n }]), { query: 'NOPE' });

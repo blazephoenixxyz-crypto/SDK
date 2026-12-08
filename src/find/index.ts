@@ -9,7 +9,7 @@ import { createPublicClient, getAddress, parseAbi, type Address, type Hex } from
 import { BlazePhoenix } from '../client.js';
 import { CHAINS, resolveChain } from '../constants.js';
 import { BlazeError } from '../errors.js';
-import { transportFrom, type RpcSource } from '../rpc.js';
+import { scrubUrls, transportFrom, type RpcSource } from '../rpc.js';
 import type { UsdValue } from '../usd.js';
 import { lookalike, skeleton, tokenText, visibleText, type LookalikeReport } from '../text.js';
 import { runXray, type Transport as XrayTransport, type XrayReport } from '../xray/index.js';
@@ -39,6 +39,8 @@ export const V4_KINDS: readonly number[] = [4, 8];
 
 export const WARNINGS = {
   mostLiquid: 'The first candidate is the most liquid by measured depth. It is not "official": no list here is.',
+  /** No candidate's depth was measured (the first is NOT_MEASURED, so all are): nothing is ranked by liquidity. */
+  depthNotMeasured: 'No candidate\'s depth was measured (NOT_MEASURED): none is labelled most liquid, and their order says nothing about liquidity.',
   /** n candidates read this ticker; `unread` candidates with code (or not known to have none) had no symbol read. */
   /** n among the candidates read; `uninspected`: proposed addresses left out (maxCandidates, the 0.1% floor), never read. */
   dyor: (n: number, unread = 0, uninspected = 0) => {
@@ -56,8 +58,11 @@ export const WARNINGS = {
   trust: 'Candidates come from third-party indexes (CoinGecko, Dexscreener): they only propose addresses. Everything shown about a candidate is read on your RPC.',
   thirdParties: 'Third parties saw this query: it was sent to CoinGecko and Dexscreener.',
   notEndorsed: 'Found on chain is not endorsed: anyone can create a venue.',
-  /** The index did not cover every source to its target block: a deeper token may sit outside it. */
-  coverage: (range: string) => `On-chain coverage is incomplete (blocks ${range}; see discovery.coverage): the first candidate is the most liquid of those found, a deeper one may exist outside what was scanned.`,
+  /** The index did not cover every source to its target block: a deeper token may sit outside it.
+   *  ranked false (no depth measured): the same warning with no claim about liquidity. */
+  coverage: (range: string, ranked = true) => ranked
+    ? `On-chain coverage is incomplete (blocks ${range}; see discovery.coverage): the first candidate is the most liquid of those found, a deeper one may exist outside what was scanned.`
+    : `On-chain coverage is incomplete (blocks ${range}; see discovery.coverage): another token may exist outside what was scanned.`,
   noneFound: (range: string) => `none found in the covered range (blocks ${range}); not found is not "does not exist"`,
   belowFloor: (n: number) => `${n} more below 0.1% of the deepest (includeDust: true lists them, still within maxCandidates)`,
   /** n proposed addresses were not read (maxCandidates); notMeasured of them had no complete pre-filter measure. */
@@ -203,7 +208,7 @@ export interface FindTokenResult {
   basis: string;
 }
 
-const msg = (e: unknown) => tokenText(e instanceof Error ? e.message : String(e), 200);
+const msg = (e: unknown) => tokenText(scrubUrls(e instanceof Error ? e.message : String(e)), 200);
 const lc = (a: string) => a.toLowerCase();
 
 function validSizes(sizes: readonly number[]): readonly number[] {
@@ -222,6 +227,7 @@ export function impactBps(out0: bigint, amt0: bigint, out: bigint, amt: bigint):
 
 /** The largest rung within the threshold with every smaller rung within it too. */
 export function reach(rungs: readonly DepthRung[], thresholdBps: number): DepthReach | null {
+  if (typeof thresholdBps !== 'number' || !Number.isFinite(thresholdBps)) throw new BlazeError('bad_request', 'thresholdBps: a finite number');
   let best: DepthReach | null = null;
   for (const r of rungs) {
     if (r.amountIn === 0n && best === null) continue;
@@ -478,16 +484,18 @@ export async function findToken(req: FindTokenRequest): Promise<FindTokenResult>
   const d = onchain?.discovery ?? null;
   // Most liquid of what the index covered: an incomplete or failed index cannot say more.
   const complete = mode === 'centralized' || d?.complete === true;
-  if (candidates[0]?.depth.status === 'MEASURED') candidates[0].label = complete ? 'most liquid' : 'most liquid of those found';
+  // Depth sorts first, so a first candidate not MEASURED means none is: no candidate is ranked by liquidity.
+  const ranked = candidates[0]?.depth.status === 'MEASURED';
+  if (ranked) candidates[0].label = complete ? 'most liquid' : 'most liquid of those found';
 
   const q = skeleton(query);
   const sameTicker = candidates.filter((c) => c.symbol !== null && skeleton(c.symbol) === q).length;
   // Absent is not zero: a symbol not read is counted apart, never as another ticker.
   const unread = candidates.filter((c) => c.symbol === null && c.hasCode !== false).length;
-  const warnings: string[] = [WARNINGS.mostLiquid, WARNINGS.dyor(sameTicker, unread, byAddr.size - picked.length), WARNINGS.notSafety, WARNINGS.liquidityVsDepth];
+  const warnings: string[] = [...(ranked ? [WARNINGS.mostLiquid] : candidates.length ? [WARNINGS.depthNotMeasured] : []), WARNINGS.dyor(sameTicker, unread, byAddr.size - picked.length), WARNINGS.notSafety, WARNINGS.liquidityVsDepth];
   if (mode !== 'centralized') warnings.push(WARNINGS.notEndorsed);
   if (mode !== 'onchain') warnings.push(WARNINGS.trust, WARNINGS.thirdParties);
-  if (d && !d.complete) warnings.push(WARNINGS.coverage(covered(d)));
+  if (d && !d.complete) warnings.push(WARNINGS.coverage(covered(d), ranked));
   if (belowFloor > 0 && !includeDust) warnings.push(WARNINGS.belowFloor(belowFloor));
   if (left.length > 0) warnings.push(WARNINGS.omitted(left.length, notMeasured.length));
   if (mode === 'onchain' && d && candidates.length === 0) warnings.push(WARNINGS.noneFound(covered(d)));

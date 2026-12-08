@@ -182,6 +182,8 @@ async function inParallel<T>(items: readonly T[], n: number, f: (x: T) => Promis
 }
 
 async function run(o: IndexOptions, layer2: boolean): Promise<Discovery> {
+  // Before the lock: [8453] or "8453" would be another lock key for the same store file.
+  if (!Number.isSafeInteger(o.chainId) || o.chainId <= 0) throw new Error(`chainId: a positive integer, got ${JSON.stringify(o.chainId)}`);
   const store = o.store ?? defaultStore;
   return exclusive(store, o.chainId, async () => {
     const hub = o.hub ?? liveHub(o.chainId);
@@ -529,10 +531,11 @@ function discovery(st: IndexState, t: Target | null, run: Discovery['run'] | nul
   // The target is the stored snapshot's (the one asOfBlock and complete speak of), all of it: a target this run resolved but
   // never stored a RunOp for is not reported, nor its head or confirmation count: a run that resolves the same finalized block
   // under a newer head or with another count and stops before its RunOp leaves the stored values standing.
+  // A run stopped by its budget is never complete, whatever the stored snapshot says (FindTokenRequest.budgetMs).
   const out: Discovery = {
     mode: 'onchain',
     asOfBlock: target,
-    complete: !!r && match && coverage.length > 0 && coverage.every((x) => x.complete) && notCovered.length === 0 && unread === 0 && r.failed.length === 0,
+    complete: !!r && match && coverage.length > 0 && coverage.every((x) => x.complete) && notCovered.length === 0 && unread === 0 && r.failed.length === 0 && !run?.stopped,
     target: r ? { head: r.head, target: r.target, hash: r.hash, by: r.by, confirmations: r.confirmations ?? 0, confirmationsKnown: r.confirmations !== undefined, unindexedTail: r.head - r.target } : null,
     coverage,
     factories: { admitted, seen: seenF, match },

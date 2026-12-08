@@ -16,7 +16,8 @@ import {
 import { EMBEDDED_DEPLOYMENTS, featuresOf, matchesSelector } from '../src/deployments.js';
 import { Registry } from '../src/registry.js';
 import { fromCoinGecko } from '../src/find/sources.js';
-import { RpcRouter, isAllowedRpcUrl, redact, rpcFromEnv, scrubUrls } from '../src/rpc.js';
+import { findToken } from '../src/find/index.js';
+import { RpcRouter, isAllowedRpcUrl, redact, rpcFromEnv, scrubUrls, transportFrom } from '../src/rpc.js';
 import {
   decodeSwapExactIn, encodeSwapExactIn, minOutFor, tightenMinOut, verifySwapExactIn,
 } from '../src/calldata.js';
@@ -28,7 +29,9 @@ import {
   USD_E18, aggregateQuotedPrices, crossChainAverage, crossChainPrice, formatQuotedUsd, impactKindMeasured, quotedUnitPriceUsd, wholeToBase,
   type QuotedDepthPoint, type QuotedPriceAggregate, type QuotedPricePoint,
 } from '../src/crossChain.js';
-import { MULTICALL3, MULTICALL3_ABI, USD_MAX_VIAS, usdFromVias, usdReferenceSizes, type UsdReadings } from '../src/usd.js';
+import { MULTICALL3, MULTICALL3_ABI, USD_MAX_VIAS, usdFromVias, usdReferenceSizes, type UsdReadings, type UsdValue } from '../src/usd.js';
+import { MARK as SECRET_MARK, SHORT as SECRET_SHORT, __resetSecrets, redactSecrets, rememberSecret } from '../src/redact.js';
+import { why as whyOnchain } from '../src/find/onchain/rpc.js';
 import type { Address, Hex, Hop, Preview, Route } from '../src/types.js';
 
 let passed = 0, failed = 0;
@@ -219,6 +222,96 @@ for (const s of ['url: https%3A%2F%2FSECRET%2Fpart@rpc.example/path', 'url: http
   }
 }
 {
+  // An RPC answer is read up to 4,000,000 bytes (the cap of the Hermes plugin and of the API on an
+  // upstream answer), counted as received, then refused: rpc_error, and the key in the URL stays out.
+  // A local node answers eth_chainId (Base) padded with spaces to an exact size; it never sets
+  // content-length, so only the bytes read can count.
+  // Red on 4b47e46 (no cap of the SDK's own: viem 2.55.2, the locked version, refuses only past its
+  // default 10,485,760 bytes, so the 5 MB and the cap+1 answers were read). Mutant: drop the fetchFn
+  // from the http transport (red: the 5 MB, cap+1 and multibyte rows); count chars, not bytes (red:
+  // the multibyte row); `>=` for `>` (red: the at-the-cap row).
+  const CAP = 4_000_000;
+  const { createServer } = await import('node:http');
+  let size = 0, multibyte = false, sent = 0, chars = 0;
+  const srv = createServer((q, r) => {
+    let body = '';
+    q.on('data', (c) => { body += c; });
+    q.on('end', () => {
+      const ask = JSON.parse(body) as { id: number } | { id: number }[];
+      const one = (a: { id: number }) => ({ jsonrpc: '2.0', id: a.id, result: '0x2105' });
+      const out = Array.isArray(ask) ? JSON.stringify(ask.map(one)) : JSON.stringify(one(ask));
+      const json = multibyte ? `${out.slice(0, -1)},"pad":"${'é'.repeat((size - out.length - 9) >> 1)}"}` : out;
+      const padded = json + ' '.repeat(size - new TextEncoder().encode(json).length);
+      r.writeHead(200, { 'content-type': 'application/json' });
+      const bytes = new TextEncoder().encode(padded);
+      sent = bytes.length; chars = padded.length;
+      for (let i = 0; i < bytes.length; i += 65_536) r.write(bytes.subarray(i, i + 65_536));
+      r.end();
+    });
+  });
+  const port = await new Promise<number>((ok) => srv.listen(0, '127.0.0.1', () => ok((srv.address() as { port: number }).port)));
+  const url = `http://127.0.0.1:${port}/v2/SECRETKEY`;
+  const ask = async (n: number, wide = false) => {
+    size = n; multibyte = wide;
+    try { await new RpcRouter({ base: url }, { retries: 0, timeoutMs: 10_000 }).client('base'); return 'read'; }
+    catch (e) {
+      const chain: string[] = [];
+      for (let c: unknown = e; c; c = (c as { cause?: unknown }).cause) chain.push(String((c as Error)?.message ?? c), JSON.stringify(c, Object.getOwnPropertyNames(c as object)) ?? '');
+      const text = chain.join('\n');
+      return `${e instanceof BlazeError ? e.code : 'not a BlazeError'}${text.includes(`over ${CAP} bytes`) ? ', over the cap' : ''}${text.includes('SECRETKEY') ? ', KEY LEAKED' : ''}`;
+    }
+  };
+  eq('an RPC answer of 5 MB is refused: rpc_error, without the key', await ask(5_000_000), 'rpc_error, over the cap');
+  eq('an RPC answer of exactly 4,000,000 bytes is read', await ask(CAP), 'read');
+  eq('an RPC answer of 4,000,001 bytes is refused', await ask(CAP + 1), 'rpc_error, over the cap');
+  eq('a multibyte RPC answer of 4,000,001 bytes (about 2,000,000 chars) is refused', await ask(CAP + 1, true), 'rpc_error, over the cap');
+  eq('... that answer was 4,000,001 bytes and under 2,000,100 chars', [sent, chars < 2_000_100], [CAP + 1, true]);
+  srv.closeAllConnections(); srv.close();
+
+  // The capped fetch keeps the transport's redirect refusal: a node that answers 307 to another host
+  // ends in rpc_error and the other host is never asked (the key in the path would go with the call).
+  // Green on 4b47e46 and e4ca580: the refusal was there; the row pins it through the fetch the cap
+  // adds, which receives viem's fetch options and could drop them. Mutant: cappedFetch calls
+  // `globalThis.fetch(input, { ...init, redirect: 'follow' })` (red: the answer is read, 1 hit).
+  let hit = 0;
+  const target = createServer((q, r) => {
+    hit++;
+    let body = '';
+    q.on('data', (c) => { body += c; });
+    q.on('end', () => {
+      const a = JSON.parse(body || '{"id":1}') as { id: number };
+      r.writeHead(200, { 'content-type': 'application/json' });
+      r.end(JSON.stringify({ jsonrpc: '2.0', id: a.id, result: '0x2105' }));
+    });
+  });
+  const targetPort = await new Promise<number>((ok) => target.listen(0, '127.0.0.1', () => ok((target.address() as { port: number }).port)));
+  const front = createServer((_q, r) => { r.writeHead(307, { location: `http://127.0.0.1:${targetPort}/v2/SECRETKEY` }); r.end(); });
+  const frontPort = await new Promise<number>((ok) => front.listen(0, '127.0.0.1', () => ok((front.address() as { port: number }).port)));
+  let redirected: string;
+  try { await new RpcRouter({ base: `http://127.0.0.1:${frontPort}/v2/SECRETKEY` }, { retries: 0, timeoutMs: 10_000 }).client('base'); redirected = 'read'; }
+  catch (e) { redirected = e instanceof BlazeError ? e.code : 'not a BlazeError'; }
+  eq('an RPC answer that redirects (307) to another host is refused, and that host is never asked', [redirected, hit], ['rpc_error', 0]);
+  front.closeAllConnections(); front.close(); target.closeAllConnections(); target.close();
+
+  // Past the cap the read is cancelled, so the rest of the answer is not left pending on the
+  // connection. fetch is replaced for this one call by an answer of 128 chunks of 65,536 bytes
+  // (8,388,608 bytes, about twice the cap; finite, so a transport that drops the cap fails here
+  // instead of reading without end) that counts its pulls and cancels.
+  // Mutant: drop `await reader.cancel().catch(() => {});` from cappedFetch (red: 0 cancels).
+  const realFetch = globalThis.fetch;
+  let cancelled = 0, pulled = 0;
+  globalThis.fetch = (async () => new Response(new ReadableStream<Uint8Array>({
+    pull(c) { if (++pulled > 128) c.close(); else c.enqueue(new Uint8Array(65_536).fill(32)); },
+    cancel() { cancelled++; },
+  }), { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch;
+  let twice: string;
+  try {
+    try { await new RpcRouter({ base: url }, { retries: 0, timeoutMs: 10_000 }).client('base'); twice = 'read'; }
+    catch (e) { twice = e instanceof BlazeError ? e.code : 'not a BlazeError'; }
+  } finally { globalThis.fetch = realFetch; }
+  eq('an RPC answer of twice the cap is refused at the cap and its read cancelled once', [twice, cancelled, pulled <= Math.ceil(CAP / 65_536) + 2], ['rpc_error', 1, true]);
+}
+{
   const env = { BLAZEPHOENIX_RPC_BASE: 'https://a.example.com, https://b.example.com', BLAZEPHOENIX_RPC_1: 'https://c.example.com' };
   eq('rpcFromEnv per-chain + comma fallback', rpcFromEnv(env), { '1': 'https://c.example.com', '8453': ['https://a.example.com', 'https://b.example.com'] });
   eq('rpcFromEnv single', rpcFromEnv({ BLAZEPHOENIX_RPC_URL: 'https://x.example.com' }), 'https://x.example.com');
@@ -382,6 +475,62 @@ console.log('registry');
     if (status === 200) check('registry: a 200 body is read, not cancelled (control)', cancelled === 0, String(cancelled));
     else check(`registry and CoinGecko: an HTTP ${status} body is cancelled, not read`, cancelled === 1 && cgCancelled >= 1 && cg === 'done', `${cancelled} ${cgCancelled} ${cg}`);
   }
+  {
+    // readJson holds at most 2_000_000 bytes of an untrusted JSON document (bytes as received, the unit
+    // of the API and the MCP), the same cap as the third-party reader.
+    // Past it the read is cancelled at once and fails by name; a body exactly at the cap is read.
+    // Red on 4b47e46 (no cap: the endless body is read until the deadline, the cap+1 bodies parse).
+    // Mutant: drop the cap check in the reader loop (red: 'readJson: a streamed body past the cap is
+    // cancelled early', 'readJson: a streamed body of cap+1 chars is refused' and the registry row).
+    // Mutant: keep the cap check but drop its reader.cancel() (red: 'readJson: a streamed body past the cap is cancelled early').
+    // Mutant: drop the cap check on the text() branch (red: 'readJson: a text()-only body of cap+1 chars is refused').
+    const { readJson, MAX_BODY_BYTES } = await import('../src/resilience.js');
+    const CAP = 2_000_000;
+    eq('readJson: the cap is 2_000_000 bytes', MAX_BODY_BYTES, CAP);
+    const why = async (p: Promise<unknown>) => { try { await p; return 'read'; } catch (e) { return (e as Error).message; } };
+    let pulls = 0, cancelled = 0;
+    const endless = new ReadableStream<Uint8Array>({
+      async pull(c) { pulls++; await new Promise((r) => setTimeout(r, 20)); c.enqueue(new TextEncoder().encode(' '.repeat(600_000))); },
+      cancel() { cancelled++; },
+    });
+    const t0 = Date.now();
+    const endlessOut = await why(readJson(new Response(endless), 1_000));
+    eq('readJson: a streamed body past the cap is cancelled early',
+      [endlessOut, cancelled, pulls <= 6, Date.now() - t0 < 900], ['body over 2000000 bytes', 1, true, true]);
+    // A valid JSON string of exactly n chars, streamed in odd-sized chunks.
+    const doc = (n: number) => `"${'a'.repeat(n - 2)}"`;
+    const streamed = (s: string) => {
+      const bytes = new TextEncoder().encode(s);
+      let at = 0;
+      return new Response(new ReadableStream<Uint8Array>({
+        pull(c) { if (at >= bytes.length) { c.close(); return; } c.enqueue(bytes.subarray(at, at + 333_333)); at += 333_333; },
+      }));
+    };
+    const atCap = await readJson(streamed(doc(CAP)), 5_000);
+    eq('readJson: a streamed body of exactly the cap is read', [typeof atCap, (atCap as string).length], ['string', CAP - 2]);
+    eq('readJson: a streamed body of cap+1 chars is refused', await why(readJson(streamed(doc(CAP + 1)), 5_000)), 'body over 2000000 bytes');
+    // A transport with no stream reader (e.g. node-fetch) is read whole through text(): the same cap applies.
+    const textOnly = (s: string) => ({ ok: true, status: 200, body: undefined, text: async () => s, json: async () => JSON.parse(s) }) as unknown as Response;
+    const textAtCap = await readJson(textOnly(doc(CAP)), 5_000);
+    eq('readJson: a text()-only body of exactly the cap is read', (textAtCap as string).length, CAP - 2);
+    eq('readJson: a text()-only body of cap+1 chars is refused', await why(readJson(textOnly(doc(CAP + 1)), 5_000)), 'body over 2000000 bytes');
+    // Through a caller: an oversized registry document is refused by name and the embedded snapshot stays.
+    const bigWarn: string[] = [];
+    const bigReg = new Registry({ mode: 'auto', url: 'https://registry-big.example/r', onWarning: (m) => bigWarn.push(m),
+      fetchFn: (async () => streamed(doc(CAP + 1))) as unknown as typeof fetch });
+    await bigReg.ready();
+    check('registry: a document past the cap is refused by name', bigWarn.some((m) => m.includes('body over 2000000 bytes')) && bigReg.resolve(8453).version === '1.0.0', bigWarn.join(' | '));
+    // The cap counts bytes, not chars: a JSON string of 'é' (2 bytes, 1 char) at exactly the cap in
+    // bytes is read; one byte more is refused, though it is about half the cap in chars.
+    // Red on 77efbfd (the cap counted UTF-16 chars: both cap+1 rows were read). Mutant: count chars
+    // again in the reader loop (red: the streamed cap+1 row); in the text() branch (red: the text() cap+1 row).
+    const wide = (bytes: number) => `"${'é'.repeat((bytes - 2) >> 1)}${' '.repeat((bytes - 2) & 1)}"`;
+    eq('readJson: the multibyte documents measure what they claim', [new TextEncoder().encode(wide(CAP)).length, new TextEncoder().encode(wide(CAP + 1)).length, wide(CAP + 1).length <= CAP / 2 + 2], [CAP, CAP + 1, true]);
+    eq('readJson: a streamed multibyte body of exactly the cap in bytes is read', typeof await readJson(streamed(wide(CAP)), 5_000), 'string');
+    eq('readJson: a streamed multibyte body of cap+1 bytes is refused', await why(readJson(streamed(wide(CAP + 1)), 5_000)), 'body over 2000000 bytes');
+    eq('readJson: a text()-only multibyte body of exactly the cap in bytes is read', typeof await readJson(textOnly(wide(CAP)), 5_000), 'string');
+    eq('readJson: a text()-only multibyte body of cap+1 bytes is refused', await why(readJson(textOnly(wide(CAP + 1)), 5_000)), 'body over 2000000 bytes');
+  }
 
   // Two clients in one process: one download, but BOTH registries learn the new addresses.
   let downloads = 0;
@@ -402,6 +551,8 @@ const USDC = CHAINS[8453].usdc;
 const ME = '0x1111111111111111111111111111111111111111' as Address;
 const EVIL = '0x9999999999999999999999999999999999999999' as Address;
 const POOL = '0xd0b53D9277642d899DF5C87A3966A349A798F224' as Address;
+// buildSwap takes an absolute deadline only within the next hour: one read of the real clock, ~50 min of margin.
+const SWAP_DL = BigInt(Math.floor(Date.now() / 1000) + 3_000);
 const V1 = EMBEDDED_DEPLOYMENTS.versions.find((v) => v.version === '1.0.0')!.chains[8453]!;
 
 function mkRoute(tIn: Address, tOut: Address, amountIn: bigint, out: bigint): Route {
@@ -445,7 +596,7 @@ interface MockOpts {
   exactDown?: boolean;                       // previewPlanExact fails without revert data (node error)
   // previewPlan per pair: the netOut (and optionally the hops) the Quoter answers, or its revert data
   // previewPlan per pair: `at` is the block it runs in (height, and gen = reorgs at that height)
-  usd?: (tIn: Address, tOut: Address, amountIn: bigint, at: MockBlock) => { netOut: bigint; hops?: Hop[]; impactBps?: bigint } | { revert: Hex };
+  usd?: (tIn: Address, tOut: Address, amountIn: bigint, at: MockBlock) => { netOut: bigint; hops?: Hop[]; impactBps?: bigint; canExecute?: boolean } | { revert: Hex };
   decimalsFor?: Record<string, number | 'revert'>;   // decimals() per lowercase address
   arbsysEmpty?: boolean;                             // ArbSys (0x64) answers no data, as on a chain without it
   noBlockHash?: boolean;                             // the node refuses an EIP-1898 { blockHash } block parameter
@@ -553,7 +704,7 @@ function mockProvider(o: MockOpts = {}) {
               const u = o.usd(tIn, tOut, amt, cur);
               if ('revert' in u) throw Object.assign(new Error('execution reverted'), { code: 3, data: u.revert });
               const r = { ...mkRoute(tIn, tOut, amt, u.netOut), ...(u.hops ? { hops: u.hops } : {}), ...(u.impactBps !== undefined ? { expectedImpactBps: u.impactBps } : {}) };
-              return encodeFunctionResult({ abi: QUOTER_ABI, functionName: d.functionName, result: [{ ...mkPreview(r, umo ?? 0n), netOut: u.netOut }, r, false] as never });
+              return encodeFunctionResult({ abi: QUOTER_ABI, functionName: d.functionName, result: [{ ...mkPreview(r, umo ?? 0n, u.canExecute ?? true), netOut: u.netOut }, r, false] as never });
             }
             const route = mkRoute(tIn, tOut, amt, outFor(amt));
             return encodeFunctionResult({ abi: QUOTER_ABI, functionName: d.functionName, result: [mkPreview(route, umo ?? 0n), route, false] as never });
@@ -663,6 +814,15 @@ console.log('calldata');
   bad('minimum loosened → refused', encodeSwapExactIn(route, 10n ** 18n, 1n, ME, dl));
   bad('route differs from preview → refused', encodeSwapExactIn(mkRoute(WETH, USDC, 10n ** 18n, 1n), 10n ** 18n, 2_700_000_000n, ME, dl));
   bad('route to another token → refused', encodeSwapExactIn(mkRoute(WETH, EVIL, 10n ** 18n, 3_000_000_000n), 10n ** 18n, 2_700_000_000n, ME, dl), { ...want, route: undefined as never });
+  bad('minimum one wei under the floor → refused', encodeSwapExactIn(route, 10n ** 18n, 2_699_999_999n, ME, dl));
+  // A missing minOutAtLeast compared as `bigint < undefined`, which is false: bytes with a 1 wei minimum verified.
+  // Only a bigint is a floor; a number or a string is refused too, even when it would compare right.
+  // Red on 4b47e46 (undefined and null passed the 1 wei bytes; the number and the string passed). Mutant: drop the
+  // typeof bigint check on minOutAtLeast in verifySwapExactIn (red: these four lines).
+  const oneWei = encodeSwapExactIn(route, 10n ** 18n, 1n, ME, dl);
+  for (const [m, data] of [[undefined, oneWei], [null, oneWei], [2_700_000_000, honest], ['2700000000', honest]] as [unknown, Hex][]) {
+    bad(`minOutAtLeast ${JSON.stringify(m) ?? 'undefined'} → refused`, data, { ...want, minOutAtLeast: m as never });
+  }
   const tight = tightenMinOut(honest, 2_900_000_000n);
   const td = decodeSwapExactIn(tight);
   eq('tightenMinOut keeps route, raises minimum', [td.userMinOut, td.recipient, td.amountIn], [2_900_000_000n, ME, 10n ** 18n]);
@@ -681,6 +841,19 @@ console.log('checks');
   eq('danger ≥ 20%', phoenixCheck(mkPreview({ ...r, expectedImpactBps: 2_500n }), WETH, USDC).verdict, 'danger');
   eq('blocked when it cannot execute', phoenixCheck(mkPreview(r, 0n, false), WETH, USDC).verdict, 'blocked');
   eq('blocked when the route goes elsewhere', phoenixCheck(mkPreview(r), WETH, EVIL).verdict, 'blocked');
+  // Only canExecute === true executes: a caller-built Preview with 'false', 'true' or 1 read as truthy and came back ok.
+  // Red on 4b47e46 ('false', 'true' and 1: verdict and priceImpact ok). Mutants: `pv.canExecute !== true` back to
+  // `!pv.canExecute` in phoenixCheck (red: verdict); `pv.canExecute === true ?` back to `pv.canExecute ?` (red: priceImpact).
+  for (const ce of ['false', 'true', 1, undefined]) {
+    const c = phoenixCheck({ ...mkPreview(r), canExecute: ce as never }, WETH, USDC);
+    eq(`canExecute ${JSON.stringify(ce) ?? 'undefined'} → blocked (verdict, priceImpact)`, [c.verdict, c.priceImpact.verdict], ['blocked', 'blocked']);
+  }
+  const ok = phoenixCheck(mkPreview(r), WETH, USDC);
+  eq('canExecute true → not blocked (control)', [ok.verdict, ok.priceImpact.verdict], ['ok', 'ok']);
+  // The same read in executionCheck: a reverted dry-run is danger only for a preview that executes.
+  // Red on 4b47e46 ('false': danger). Mutant: `pv.canExecute === true ?` back to `pv.canExecute ?` in executionCheck (red).
+  const xr = (ce: unknown) => executionCheck({ netOut: 1n, canExecute: ce } as unknown as Preview, { reverted: true }, 50).verdict;
+  eq("executionCheck(reverted): canExecute 'false', 1 → blocked; true → danger", [xr('false'), xr(1), xr(true)], ['blocked', 'blocked', 'danger']);
 }
 
 // ── errors ───────────────────────────────────────────────────────────────────
@@ -698,7 +871,7 @@ console.log('client · execution check');
 {
   const mk = (x: Partial<MockOpts>) => new BlazePhoenix({ rpc: { base: mockProvider(x).provider }, registry: { mode: 'embedded' }, cacheTtlMs: 0 });
   const REQ = { chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 10n ** 18n } as const;
-  const SW = { ...REQ, recipient: ME, deadline: 2_000_000_000n } as const;
+  const SW = { ...REQ, recipient: ME, deadline: SWAP_DL } as const;
   // Thin concentrated venue: the dry-run pays 1.8x the preview gross (5.4e9), net 5_384_880_000; gap -4444 bps.
   const thin = (a: bigint) => (a * 3_000n / 10n ** 12n) * 18n / 10n;
   const qa = await mk({ exactFor: thin }).quote(REQ);
@@ -798,6 +971,32 @@ console.log('client · per-client quote cache');
     const qb = await b.blaze.quote(req(5n * 10n ** 17n));
     eq('cache: a quote read on another node never answers', [qb.checks.execution?.verdict, dryRunOn(b.calls)], ['ok', true]);
   }
+  // Isolation: a caller that writes into its Quote (a nested hop, the amount) never reaches the next caller.
+  // Red on 4b47e46 (the cached object itself was returned: the next quote carried the earlier callers' writes).
+  // The miss (q1) and the hit (q2) are both written into; the next hit (q3) must still be the read.
+  // Mutant: `if (hit) return hit;` (red: 'copy: a quote answered from the cache', through q2).
+  // Mutant: `return q;` (red: 'copy: a quote answered from the cache', through q1; and the next check).
+  type Writable = { amountOut: bigint; route: { hops: { expectedOut: bigint }[] } };
+  const scribble = (q: unknown) => { const w = q as Writable; w.amountOut = 1n; w.route.hops[0]!.expectedOut = 2n; w.route.hops.push({ ...w.route.hops[0]! }); };
+  const reads = (calls: { fn?: string }[]) => calls.filter((c) => c.fn === 'previewPlan').length;
+  {
+    const a = mk({}, { cacheTtlMs: 60_000 });
+    const q1 = await a.blaze.quote(req(4n * 10n ** 17n));
+    const want = [q1.amountOut, q1.route.hops.length, q1.route.hops[0]!.expectedOut];
+    const before = reads(a.calls);
+    scribble(q1);
+    const q2 = await a.blaze.quote(req(4n * 10n ** 17n));
+    scribble(q2);
+    const q3 = await a.blaze.quote(req(4n * 10n ** 17n));
+    eq('copy: a quote answered from the cache', [q3.amountOut, q3.route.hops.length, q3.route.hops[0]!.expectedOut, reads(a.calls) - before, q3 !== q2], [...want, 0, true]);
+  }
+  {
+    const a = mk({}, { cacheTtlMs: 0 });
+    const [q1, q2] = await Promise.all([a.blaze.quote(req(3n * 10n ** 17n)), a.blaze.quote(req(3n * 10n ** 17n))]);
+    const want = [q2.amountOut, q2.route.hops.length, q2.route.hops[0]!.expectedOut];
+    scribble(q1);
+    eq('copy: two callers sharing one read', [q1 !== q2, reads(a.calls), q2.amountOut, q2.route.hops.length, q2.route.hops[0]!.expectedOut], [true, 1, ...want]);
+  }
 }
 
 // ── client on a 1.x deployment (mock node) ───────────────────────────────────
@@ -814,11 +1013,11 @@ console.log('client · 1.x');
   eq('quote: checks ok', q.checks.verdict, 'ok');
   check('quote: node asked for its chain id first', calls[0]?.method === 'eth_chainId');
 
-  const plan = await blaze.buildSwap({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 10n ** 18n, recipient: ME, from: ME, deadline: 2_000_000_000n });
+  const plan = await blaze.buildSwap({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 10n ** 18n, recipient: ME, from: ME, deadline: SWAP_DL });
   const dd = decodeSwapExactIn(plan.tx.data);
   eq('1.x buildSwap: encoded locally, swapExactIn to the 1.x Router', [plan.encodedBy, plan.entry, plan.tx.to], ['sdk', 'swapExactIn', V1.router]);
   eq('1.x buildSwap: minOut = netOut − 0.5% (default)', dd.userMinOut, minOutFor(plan.quote.amountOut, 50, plan.quote.preview.effectiveMinOut));
-  eq('1.x buildSwap: recipient + deadline', [dd.recipient, dd.deadline], [ME, 2_000_000_000n]);
+  eq('1.x buildSwap: recipient + deadline', [dd.recipient, dd.deadline], [ME, SWAP_DL]);
   check('1.x buildSwap: approval step (allowance 0)', plan.approval?.spender === V1.router && plan.approval.current === 0n && plan.steps.length === 2);
 
   // Base Builder Code (ERC-8021): appended to the swap on Base, after the ABI payload, and only there.
@@ -827,7 +1026,7 @@ console.log('client · 1.x');
   eq('builder code: suffix = ERC-8021 schema 0 of bc_rr7fua1b', BASE_BUILDER_SUFFIX, `0x${ascii}0b00${'8021'.repeat(8)}`);
   const { provider: offP } = mockProvider();
   const off = await new BlazePhoenix({ rpc: { base: offP }, registry: { mode: 'embedded' }, cacheTtlMs: 0, attribution: false })
-    .buildSwap({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 10n ** 18n, recipient: ME, from: ME, deadline: 2_000_000_000n });
+    .buildSwap({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 10n ** 18n, recipient: ME, from: ME, deadline: SWAP_DL });
   check('builder code: Base swap = the plain swap + the suffix (default on)',
     plan.tx.data === `${off.tx.data}${BASE_BUILDER_SUFFIX.slice(2)}` && !off.tx.data.endsWith(BASE_BUILDER_SUFFIX.slice(2)));
   check('builder code: the approve step carries no suffix', !plan.approval!.tx.data.endsWith(BASE_BUILDER_SUFFIX.slice(2)));
@@ -835,8 +1034,8 @@ console.log('client · 1.x');
     const arbDep = EMBEDDED_DEPLOYMENTS.versions.find((v) => v.version === '1.0.0')!.chains[42161]!;
     const { provider: arbP } = mockProvider({ chainId: 42161, quoter: arbDep.quoter, router: arbDep.router });
     const arb = await new BlazePhoenix({ rpc: { arbitrum: arbP }, registry: { mode: 'embedded' }, cacheTtlMs: 0 })
-      .buildSwap({ chain: 42161, tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 10n ** 18n, recipient: ME, deadline: 2_000_000_000n });
-    check('builder code: no suffix off Base', !arb.tx.data.endsWith(BASE_BUILDER_SUFFIX.slice(2)) && decodeSwapExactIn(arb.tx.data).deadline === 2_000_000_000n);
+      .buildSwap({ chain: 42161, tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 10n ** 18n, recipient: ME, deadline: SWAP_DL });
+    check('builder code: no suffix off Base', !arb.tx.data.endsWith(BASE_BUILDER_SUFFIX.slice(2)) && decodeSwapExactIn(arb.tx.data).deadline === SWAP_DL);
   }
 
   const { provider: exactProvider } = mockProvider({ exactFor: () => 3_900_000_000n });
@@ -990,7 +1189,7 @@ console.log('client · 2.x');
   const override = { base: { router: R, quoter: Q, hub: '0x00000000000000000000000000000000000000a1' as Address, solver: '0x00000000000000000000000000000000000000a2' as Address, version: '2.0.0' } };
   const { provider, calls } = mockProvider({ quoter: Q, router: R, version: '2.0.0' });
   const blaze = new BlazePhoenix({ rpc: { base: provider }, contracts: override, registry: { mode: 'embedded' } });
-  const plan = await blaze.buildSwap({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 10n ** 18n, recipient: ME, deadline: 2_000_000_000n, slippageBps: 30 });
+  const plan = await blaze.buildSwap({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 10n ** 18n, recipient: ME, deadline: SWAP_DL, slippageBps: 30 });
   eq('2.x buildSwap: the Quoter encoded it (previewAndEncode), SDK verified', [plan.encodedBy, plan.entry, plan.tx.to], ['quoter', 'swapExactIn', R]);
   check('2.x buildSwap: one previewAndEncode + its dry-run', calls.filter((c) => c.fn?.startsWith('preview')).length === 2 && calls.some((c) => c.fn === 'previewAndEncode') && calls.some((c) => c.fn === 'previewPlanExact'));
   eq('2.x buildSwap: minimum tightened to 30 bps', decodeSwapExactIn(plan.tx.data).userMinOut, minOutFor(plan.quote.amountOut, 30, plan.quote.preview.effectiveMinOut));
@@ -1290,7 +1489,7 @@ console.log('client · decimals');
 
   o.decimals = 6;
   const before = reads();
-  const plan = await blaze.buildSwap({ chain: 'base', tokenIn: USDC, tokenOut: 'WETH', amount: '1', recipient: ME, from: ME, deadline: 2_000_000_000n });
+  const plan = await blaze.buildSwap({ chain: 'base', tokenIn: USDC, tokenOut: 'WETH', amount: '1', recipient: ME, from: ME, deadline: SWAP_DL });
   eq('buildSwap after the change: quote and calldata carry 1e6, not 1e18',
     [plan.quote.amountIn, decodeSwapExactIn(plan.tx.data).amountIn], [10n ** 6n, 10n ** 6n]);
   check('buildSwap read decimals() on the node for this request', reads() > before);
@@ -1345,7 +1544,7 @@ console.log('client · usdValue');
   const X = (n: number) => getAddress(`0x00000000000000000000000000000000000000${(0xb0 + n).toString(16)}`);
   const NO_ROUTE = encodeErrorResult({ abi: BLAZE_ERRORS_ABI, errorName: 'SolverE', args: [5] });
   const key = (a: string, b: string) => `${a.toLowerCase()}>${b.toLowerCase()}`;
-  type Ans = { netOut: bigint; hops?: Hop[] } | { revert: Hex };
+  type Ans = { netOut: bigint; hops?: Hop[]; canExecute?: boolean } | { revert: Hex };
   const table = (m: Record<string, (amt: bigint) => Ans>) =>
     (a: Address, b: Address, amt: bigint): Ans => m[key(a, b)]?.(amt) ?? { revert: NO_ROUTE };
   const hop = (a: Address, b: Address, amt: bigint): Hop => mkRoute(a, b, amt, 1n).hops[0]!;
@@ -1393,6 +1592,33 @@ console.log('client · usdValue');
     } catch (e) {
       check(name, false, `threw ${(e as BlazeError)?.code ?? ''} ${(e as Error)?.message?.slice(0, 120)}`);
     }
+  }
+  // A leg the Router would not execute, or whose route does not connect its tokens, is not measured.
+  // Each case prices the bad direct leg under the WETH via (1 USDC against 2), so measuring it would move the MIN.
+  // Red on 4b47e46 (both read 1_000_000n: the bad leg was measured).
+  // Mutant: drop `if (l.canExecute === false) return no(...)` in usd.ts (red: canExecute false, both the client and the pure check).
+  // Mutant: leg() does not copy pv.canExecute into the reading (red: 'usdValue: a leg with canExecute false is not measured').
+  // Mutant: drop the routeIsConsistent guard in leg() (red: 'usdValue: a leg whose route does not connect its tokens is not measured', 'usdValue: a leg whose hops do not chain is not measured').
+  // Mutant: the guard without `hops.length > 0` (red: 'usdValue: a 0-hop route and a netOut of 0 are not measured — null, not 0': its reason changes).
+  {
+    const viaWeth = { [key(TKN, WETH)]: () => ({ netOut: 10n ** 15n }), [key(WETH, USDC)]: () => ({ netOut: 2_000_000_000n }) };
+    const shape = (v: UsdValue): unknown[] => [v.usdValue, v.vias.map((x) => [x.path.length, x.status, x.usd])];
+    const good: unknown[] = [2_000_000n, [[2, 'not measured', undefined], [3, 'measured', 2_000_000n]]];
+    const blocked = setup({ usd: table({ ...viaWeth, [key(TKN, USDC)]: () => ({ netOut: 1_000_000n, canExecute: false }) }) });
+    const vb = await blocked.blaze.usdValue({ chain: 'base', token: TKN, amountIn: A });
+    eq('usdValue: a leg with canExecute false is not measured', [...shape(vb), vb.vias[0]!.reason], [...good, 'canExecute is false: the Router would not execute this leg']);
+    const astray = setup({ usd: table({ ...viaWeth, [key(TKN, USDC)]: (a) => ({ netOut: 1_000_000n, hops: [hop(TKN, X(1), a)] }) }) });
+    const va = await astray.blaze.usdValue({ chain: 'base', token: TKN, amountIn: A });
+    eq('usdValue: a leg whose route does not connect its tokens is not measured', [...shape(va), va.vias[0]!.reason], [...good, 'the route does not connect the leg tokens']);
+    const broken = setup({ usd: table({ ...viaWeth, [key(TKN, USDC)]: (a) => ({ netOut: 1_000_000n, hops: [hop(TKN, X(1), a), hop(X(2), USDC, a)] }) }) });
+    eq('usdValue: a leg whose hops do not chain is not measured', shape(await broken.blaze.usdValue({ chain: 'base', token: TKN, amountIn: A })), good);
+    // The same leg, executable and connected (one hop and two chained hops), is measured as before.
+    const fine = setup({ usd: table({ ...viaWeth, [key(TKN, USDC)]: (a) => ({ netOut: 1_000_000n, canExecute: true, hops: [hop(TKN, X(1), a), hop(X(1), USDC, a)] }) }) });
+    eq('usdValue: an executable, connected leg is measured', (await fine.blaze.usdValue({ chain: 'base', token: TKN, amountIn: A })).vias[0]!.status, 'measured');
+    const pure = (canExecute?: boolean) => usdFromVias(readings({ vias: [
+      { path: [TKN, USDC], legs: [{ ...direct(1_000_000n).legs[0]!, ...(canExecute !== undefined ? { canExecute } : {}) }] }, viaX(WETH, 10n ** 15n, A, 2_000_000_000n),
+    ] })).usdValue;
+    eq('usdFromVias: canExecute false is not measured; true or absent is', [pure(false), pure(true), pure()], [2_000_000n, 1_000_000n, 1_000_000n]);
   }
   // all fail — mutant: no measured via gives usdValue 0n
   {
@@ -1896,7 +2122,7 @@ for (const leak of LEAKS) {
 // (red: quote resolves, unpinned) and in buildSwap (red: buildSwap resolves, unpinned).
 {
   const REQ = { chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 10n ** 18n } as const;
-  const SW = { ...REQ, recipient: ME, deadline: 2_000_000_000n } as const;
+  const SW = { ...REQ, recipient: ME, deadline: SWAP_DL } as const;
   const headDown = (opts: Record<string, unknown> = {}) => {
     const m = mockProvider();
     const node = faultyNode(m.provider, (method) => method === 'eth_blockNumber', LEAKS[0]);
@@ -2054,6 +2280,39 @@ for (const leak of LEAKS) {
     }
     const q = await blaze.quote({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 2 ** 53 - 1 as never });
     eq('a safe integer number amountIn still quotes, exactly (control)', q.amountIn, 2n ** 53n - 1n);
+  }
+  // The zero address passes HEX_ADDR: a swap to it burns the output. The API refuses it (bad_recipient).
+  // Red on 4b47e46 (buildSwap encoded recipient 0x0). Mutant: drop the zero-address check in buildSwap (red: the 0x0 line).
+  {
+    const ZERO = '0x0000000000000000000000000000000000000000', ONE = '0x0000000000000000000000000000000000000001';
+    await throwsCode(`buildSwap(recipient ${ZERO}) → bad_request`,
+      () => blaze.buildSwap({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 1n, recipient: ZERO }), 'bad_request');
+    const p = await blaze.buildSwap({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 1n, recipient: ONE as Address });
+    eq('buildSwap(recipient 0x…01) still builds (boundary control)', decodeSwapExactIn(p.tx.data).recipient, ONE);
+  }
+  // An absolute `deadline` was encoded as given: in the past, 0n or years ahead (a signed swap that stays
+  // executable). Same window as the Hermes verifier, with checkDeadlineSec's ceiling: now < deadline <= now + 3600.
+  // The clock is pinned (with a .500 ms part, so the SDK must floor) so the boundaries do not drift.
+  // Red on 4b47e46 (now + 3601, now and 0n built). Mutants: ceiling now + 3600n → now + 3601n (red: now + 3601);
+  // floor `<= now` → `< now` (red: now); drop the typeof bigint check (red: the in-window number and string).
+  {
+    const realNow = Date.now;
+    const NOW = 1_800_000_000n;
+    Date.now = () => Number(NOW) * 1000 + 500;
+    try {
+      const sw = (deadline: unknown) =>
+        blaze.buildSwap({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 1n, recipient: EVIL, deadline: deadline as never });
+      for (const [label, d] of [['now + 3601', NOW + 3_601n], ['now', NOW], ['now - 1', NOW - 1n], ['0n', 0n],
+        ['2^256 - 1', 2n ** 256n - 1n], ['an in-window number', Number(NOW) + 600], ['an in-window string', String(NOW + 600n)]] as [string, unknown][]) {
+        await throwsCode(`buildSwap(deadline ${label}) → bad_request`, () => sw(d), 'bad_request');
+      }
+      for (const [label, d] of [['now + 1', NOW + 1n], ['now + 3600', NOW + 3_600n]] as [string, bigint][]) {
+        const p = await sw(d);
+        eq(`buildSwap(deadline ${label}) builds with that deadline (boundary control)`, [p.deadline, decodeSwapExactIn(p.tx.data).deadline], [d, d]);
+      }
+      const p = await sw(undefined);
+      eq('buildSwap(no deadline) → now + the default 120 s (control)', p.deadline, NOW + 120n);
+    } finally { Date.now = realNow; }
   }
 }
 // 4731 — decodeRevertData reports a `code` only for an enumerated protocol error or a Panic.
@@ -2635,6 +2894,9 @@ console.log('crossChain · crossChainPrice / crossChainAverage (RPC)');
 //   m28 the browser init drops referrerPolicy: 'no-referrer'          -> 'tp user-agent browser' goes red
 //   m29 getJson reads a native body with text() (no chunked cap)      -> 'tp a streamed body past the cap is cancelled early' goes red
 //   m30 getJson calls body.getReader() without checking it exists     -> 'tp a Node Readable body falls back to text()' goes red
+//   m31 a provider text field read raw (str() without tokenText)      -> 'tp provider text: ...' rows for StockGuard and Proof of Stock listed go red
+//   m32 imitates_symbol read raw (headline and imitatesSymbol)        -> 'tp provider text: ... (impostor)' rows go red
+//   m33 listed_address read through str() (tokenText trims it)        -> 'tp provider text: a padded listed_address is not an address' goes red
 // Not tested: a runtime without `process` (a browser without document stub); the `document` stub
 // stands in for the browser.
 console.log('thirdParty');
@@ -2790,6 +3052,33 @@ console.log('thirdParty');
     const capNav = await tp.stockGuardNav({ chainId: 8453, address: '0xb200000000000000000000C2e324d24d7eEcd1fb', fetch: atCap });
     const capIss = await tp.proofOfStockIssuer({ chainId: 8453, address: '0xb200000000000000000000C2e324d24d7eEcd1fb', fetch: atCap });
     eq('tp the same valid answers at exactly 2,000,000 chars are read', [capNav.status, capIss.status], ['ok', 'listed']);
+    // The cap counts bytes: a valid answer carrying 'é' (2 bytes, 1 char) at exactly 2,000,000 bytes is
+    // read, one byte more is refused, through text() and through a stream.
+    // Red on 77efbfd (chars were counted: the cap+1 answers were read). Mutant: count chars again in the
+    // final check (red: the text() row); in the stream loop (red: the endless multibyte row, 7+ pulls).
+    {
+      const wideAnswer = (bytes: number) => {
+        const base = JSON.stringify({ ...board, pad: '' });
+        const room = bytes - new TextEncoder().encode(base).length;
+        return JSON.stringify({ ...board, pad: 'é'.repeat(room >> 1) }) + ' '.repeat(room & 1);
+      };
+      const asText = (n: number) => async () => ({ status: 200, text: async () => wideAnswer(n) });
+      const asStream = (n: number) => async () => {
+        const bytes = new TextEncoder().encode(wideAnswer(n));
+        return new Response(new ReadableStream<Uint8Array>({ start(c) { for (let i = 0; i < bytes.length; i += 65_537) c.enqueue(bytes.subarray(i, i + 65_537)); c.close(); } }));
+      };
+      eq('tp the multibyte answers measure what they claim', [new TextEncoder().encode(wideAnswer(2_000_000)).length, new TextEncoder().encode(wideAnswer(2_000_001)).length], [2_000_000, 2_000_001]);
+      const nav = async (f: unknown) => (await tp.stockGuardNav({ chainId: 8453, address: '0xb200000000000000000000C2e324d24d7eEcd1fb', fetch: f as any })).status;
+      eq('tp a text() answer of 2,000,000 bytes is read, 2,000,001 refused', [await nav(asText(2_000_000)), await nav(asText(2_000_001))], ['ok', 'unavailable']);
+      eq('tp a streamed answer of 2,000,000 bytes is read, 2,000,001 refused', [await nav(asStream(2_000_000)), await nav(asStream(2_000_001))], ['ok', 'unavailable']);
+      // An endless multibyte stream is dropped after the cap in bytes (4 chunks of 600,000), not in chars (7).
+      let pulls = 0, cancelled = false;
+      const endless = new ReadableStream<Uint8Array>({
+        pull(c) { pulls++; c.enqueue(new TextEncoder().encode('é'.repeat(300_000))); },
+        cancel() { cancelled = true; },
+      });
+      eq('tp an endless multibyte stream is cancelled at the cap in bytes', [await nav(async () => new Response(endless)), cancelled, pulls <= 5], ['unavailable', true, true]);
+    }
     // A native body is dropped once past the cap, not buffered whole: an endless stream is cancelled
     // after a few chunks. The same answer at the cap, streamed in odd-sized chunks, is read.
     {
@@ -2830,6 +3119,52 @@ console.log('thirdParty');
     eq('tp hostile row: string NAV is no_nav, bad time is null', [h.status, h.symbol, h.navUsd, h.checkedAt], ['no_nav', 'AAPLc', null, null]);
     const listedOdd = await tp.proofOfStockIssuer({ chainId: 8453, address: '0xb200000000000000000000C2e324d24d7eEcd1fb', fetch: async () => ({ status: 200, text: async () => '{"listed":"yes"}' }) });
     eq('tp issuer: non-boolean listed is unavailable', listedOdd.status, 'unavailable');
+    {
+      // Provider text reaches the caller (possibly an agent) as visible text on one line, capped like
+      // token text: symbol, issuer, checkedAt and imitatesSymbol at 64 chars, the disclaimer at 200.
+      // Expected values are written out by hand. U+202E and other controls become a space, a line
+      // break becomes a space, runs of spaces collapse, and past the cap the text ends in '…'.
+      // Red on 4b47e46 (the provider's strings were passed through raw).
+      // Mutant m31: str() returns the string raw (red: the StockGuard and Proof of Stock listed rows).
+      // Mutant m32: imitates_symbol read raw into headline and imitatesSymbol (red: the impostor rows).
+      const A = '0xb200000000000000000000C2e324d24d7eEcd1fb';
+      const serve = (b: unknown) => async () => ({ status: 200, text: async () => JSON.stringify(b) });
+      const row = board.rows.find((r: any) => typeof r.address === 'string' && r.address.toLowerCase() === A.toLowerCase());
+      const sg = (disclaimer: string, symbol: string) =>
+        tp.stockGuardNav({ chainId: 8453, address: A, fetch: serve({ ...board, disclaimer, rows: [{ ...row, symbol }] }) });
+      const hostileSg = await sg('Data‮ only.\nNot advice.', 'AAP‮Lc\nX');
+      eq('tp provider text: StockGuard bidi and line break removed', [hostileSg.status, hostileSg.symbol, hostileSg.providerDisclaimer],
+        ['ok', 'AAP Lc X', 'Data only. Not advice.']);
+      const overSg = await sg('D'.repeat(201), 'S'.repeat(65));
+      eq('tp provider text: StockGuard past the cap is cut (65 -> 64, 201 -> 200)', [overSg.symbol, overSg.providerDisclaimer],
+        [`${'S'.repeat(64)}…`, `${'D'.repeat(200)}…`]);
+      const atSg = await sg('D'.repeat(200), 'S'.repeat(64));
+      eq('tp provider text: StockGuard at the cap is unchanged', [atSg.symbol, atSg.providerDisclaimer], ['S'.repeat(64), 'D'.repeat(200)]);
+      const blankSg = await sg('‮\n', '\u0000‮');
+      eq('tp provider text: StockGuard control-only text is empty, not null', [blankSg.symbol, blankSg.providerDisclaimer], ['', '']);
+      const listedBody = golden.proofofstock.cases[0].response.body;
+      const listed = await tp.proofOfStockIssuer({ chainId: 8453, address: A, fetch: serve({
+        ...listedBody, issuer: 'coin‮base\nX', symbol: 'S'.repeat(65), checked_at: '2026-11-30T17:22:35.465Z‮\n' }) });
+      eq('tp provider text: Proof of Stock listed fields sanitized and capped', [listed.status, listed.issuer, listed.symbol, listed.checkedAt],
+        ['listed', 'coin base X', `${'S'.repeat(64)}…`, '2026-11-30T17:22:35.465Z']);
+      const impCase = golden.proofofstock.cases.find((c: any) => c.name === 'issuer_impostor');
+      const imp = (imitates: string) => tp.proofOfStockIssuer({ ...impCase.input, fetch: serve({
+        ...impCase.response.body, impostor: { ...impCase.response.body.impostor, imitates_symbol: imitates } }) });
+      const hostileImp = await imp('AAP‮Lc\nX');
+      eq('tp provider text: imitates_symbol sanitized in headline and field (impostor)', [hostileImp.status, hostileImp.headline, hostileImp.imitatesSymbol],
+        ['impostor', "Not on Coinbase's list; resembles listed AAP Lc X", 'AAP Lc X']);
+      const overImp = await imp('I'.repeat(65));
+      eq('tp provider text: imitates_symbol past the cap is cut (impostor)', [overImp.headline, overImp.imitatesSymbol],
+        [`Not on Coinbase's list; resembles listed ${'I'.repeat(64)}…`, `${'I'.repeat(64)}…`]);
+      // listed_address is matched as sent, never trimmed into an address: a padded one stays null.
+      // Mutant: read it through str() (now tokenText, which trims) (red: this row).
+      const padded = await tp.proofOfStockIssuer({ ...impCase.input, fetch: serve({
+        ...impCase.response.body, impostor: { ...impCase.response.body.impostor, listed_address: ' 0xb200000000000000000000c2e324d24d7eecd1fb\n' } }) });
+      eq('tp provider text: a padded listed_address is not an address (impostor)', [padded.status, padded.listedAddress], ['impostor', null]);
+      const plainImp = await imp('AAPLc');
+      eq('tp provider text: normal text unchanged (impostor)', [plainImp.headline, plainImp.imitatesSymbol],
+        ["Not on Coinbase's list; resembles listed AAPLc", 'AAPLc']);
+    }
     const saved = (globalThis as any).fetch;
     try {
       (globalThis as any).fetch = undefined;
@@ -2987,6 +3322,209 @@ console.log('thirdParty');
     check('tp quote carries no third-party field', !/stockguard|proofofstock|thirdParty|navUsd/i.test(base));
     eq('tp no fetch during quote', tripped, 0);
   }
+}
+
+{
+  // Exported helpers refuse input outside their type instead of reading it as something else.
+  const { fromBaseUnits } = await import('../src/erc20.js');
+  const { reach } = await import('../src/find/index.js');
+  const { buildIndex } = await import('../src/find/onchain/index.js');
+  const rejects = async (name: string, fn: () => unknown, re: RegExp) => {
+    try { await fn(); check(name, false, 'did not throw'); } catch (e) { check(name, !(e instanceof BlazeError) && re.test((e as Error).message), (e as Error).message); }
+  };
+  // Red on 4b47e46 ('1.5.2' gave 1.5e18, '' gave 0, '-1' gave -1e18). Mutant: drop the DECIMAL guard in wholeToBase (red: the three rows).
+  for (const w of ['1.5.2', '', '-1', '1.', ' 1']) await throwsCode(`wholeToBase refuses "${w}"`, () => wholeToBase(w, 18), 'bad_request');
+  eq('wholeToBase reads "0" and "1.5" (the edge stays open)', [wholeToBase('0', 18), wholeToBase('1.5', 18), wholeToBase('1.5', 0)], [0n, 1_500_000_000_000_000_000n, null]);
+  // Red on 4b47e46 ('' read 0, '0x10' read 16). Mutant: drop the integer-string guard in fromBaseUnits (red: '' and '0x10').
+  for (const v of ['', '0x10', '1.5', '1e3']) await rejects(`fromBaseUnits refuses "${v}"`, () => fromBaseUnits(v, 6), /invalid base units/);
+  eq('fromBaseUnits reads "-1500000" and "0"', [fromBaseUnits('-1500000', 6), fromBaseUnits('0', 6)], ['-1.5', '0']);
+  // Red on 4b47e46 (NaN or undefined took every rung: no limit). Mutant: drop the Number.isFinite guard in reach (red: the three rows).
+  const rungs = [{ amountIn: 1n, usdOut: 1n, usdSize: 1, impactBps: 0 }, { amountIn: 2n, usdOut: 2n, usdSize: 2, impactBps: 500 }] as never;
+  for (const t of [NaN, undefined, Infinity]) await throwsCode(`reach refuses threshold ${t}`, () => reach(rungs, t as never), 'bad_request');
+  eq('reach: threshold 499 / 500 (±1 at the rung)', [reach(rungs, 499)?.amountIn, reach(rungs, 500)?.amountIn], [1n, 2n]);
+  // Red on 4b47e46 ([8453] ran as another lock key and store file). Mutant: drop the chainId guard in run (red: every row).
+  const untouched = { load: async () => { throw new Error('store touched'); } } as never;
+  for (const id of [[8453], '8453', 0, -1, 1.5, NaN]) await rejects(`buildIndex refuses chainId ${JSON.stringify(id)}`, () => buildIndex({ chainId: id as never, store: untouched } as never), /chainId/);
+  try { await buildIndex({ chainId: 1, store: untouched } as never); check('buildIndex: chainId 1 passes the guard', false, 'did not throw'); }
+  catch (e) { check('buildIndex: chainId 1 passes the guard (fails later, not on chainId)', !/^chainId/.test((e as Error).message), (e as Error).message); }
+  // Red on 4b47e46 ('18' in the identity path read 10^1818). Mutant: drop the tokenDecimals guard in usdFromVias (red: the four rows).
+  const id = { chainId: 8453, version: '1.0.0', dollarToken: USDC, dollarDecimals: 6, token: USDC, amountIn: 10_000_000n, tokenDecimals: 6, blockNumber: 1n, vias: [], rpcRequests: 1 } as UsdReadings;
+  for (const d of ['18', -1, 256, 6.5]) await throwsCode(`usdFromVias refuses tokenDecimals ${JSON.stringify(d)}`, () => usdFromVias({ ...id, tokenDecimals: d as never }), 'bad_request');
+  eq('usdFromVias: tokenDecimals 0, 255 and null are read', [0, 255, null].map((d) => usdFromVias({ ...id, tokenDecimals: d }).usdValue), [10_000_000n, 10_000_000n, 10_000_000n]);
+}
+
+{
+  // A node may print the configured key without the URL shape scrubUrls looks for: without its scheme,
+  // or the key alone. Every URL the SDK is configured with is known, so it is taken out by value.
+  // The known URLs are process-wide: the block starts and ends with none remembered.
+  // Red on 4b47e46 (the key stayed in the message and in every cause). Mutants: scrubUrls skips the
+  // known-secret pass (red: both rows and the scrubUrls eq); BlazeError keeps its message as given
+  // (red: both rows); urlTransport does not remember its URL (red: both rows and the scrubUrls eq).
+  const KEY = 'k3yS3cr3tAbCdEf';
+  __resetSecrets();
+  transportFrom(`https://rpc.example.org/v2/${KEY}`);
+  for (const [name, text] of [['url without scheme', `POST rpc.example.org/v2/${KEY}: 401`], ['bare key', `invalid key ${KEY}`]]) {
+    const e = new BlazeError('rpc_error', text, { cause: new Error(text, { cause: text }) });
+    const chain: string[] = [e.message];
+    for (let c: unknown = e.cause; c !== undefined; c = c instanceof Error ? c.cause : undefined) chain.push(c instanceof Error ? c.message : String(c));
+    check(`a configured RPC key leaves no error text (${name})`, chain.length === 3 && chain.every((m) => !m.toLowerCase().includes(KEY.toLowerCase())), chain.join(' | '));
+  }
+  eq('scrubUrls takes a configured key out by value', scrubUrls(`invalid key ${KEY}`), 'invalid key [redacted]');
+  __resetSecrets();
+}
+{
+  // A URL the SDK refuses (plain http to a remote host) was still configured: its key is remembered
+  // before the refusal, so a later text that prints it is cleaned the same way.
+  // Mutant: urlTransport remembers the URL after the isAllowedRpcUrl check (red: the second row).
+  __resetSecrets();
+  const KEY = 'r3fus3dK3yAbCdEf';
+  let refused: string;
+  try { transportFrom(`http://rpc.example.org/v2/${KEY}`); refused = 'accepted'; }
+  catch (e) { refused = e instanceof BlazeError ? e.code : 'not a BlazeError'; }
+  eq('a plain http RPC URL to a remote host is refused', refused, 'bad_request');
+  eq('... and its key is still taken out by value', scrubUrls(`invalid key ${KEY}`), 'invalid key [redacted]');
+  __resetSecrets();
+}
+{
+  // Only pieces of 8 characters or more of a configured URL are remembered: a short query value, path
+  // segment or user is not searched for, so it cannot turn every error text of the process into a
+  // withheld one or cut "v2" out of every message. Longer pieces (the key) are still taken out.
+  // Red on 97349f2 (a value under 4 characters withheld every text; pieces of 4-7 were cut out).
+  // Mutants: the remembered minimum at 7 or 9 (red: the 7/8 row); at 4, the shared rule (red: the
+  // process throws on the short value); short path segments still cut where they stand alone (red:
+  // the readable-message row).
+  __resetSecrets();
+  const KEY = 'k3yS3cr3tAbCdEf';
+  transportFrom(`https://rpc.example.org/v2/${KEY}?chain=1`);
+  eq('a short value in a configured URL leaves a normal message readable', new BlazeError('rpc_error', 'quote: no v2 pool on chain 1').message, 'quote: no v2 pool on chain 1');
+  eq('... and the key in it is still taken out', new BlazeError('rpc_error', `invalid key ${KEY}`).message, 'invalid key [redacted]');
+  __resetSecrets();
+  rememberSecret('https://rpc.example.org/a?key=abcdefg');
+  rememberSecret('https://rpc.example.org/b?key=abcdefgh');
+  eq('a remembered value of 7 characters is not searched, one of 8 is', [scrubUrls('got abcdefg'), scrubUrls('got abcdefgh')], ['got abcdefg', 'got [redacted]']);
+  __resetSecrets();
+}
+{
+  // The remembered URLs are capped at 32, first in first out: a process that builds clients for ever
+  // does not grow the list (and the work per error text) without bound.
+  // Red on 97349f2 (no cap: the first key was still taken out after 33 URLs). Mutants: no cap (red:
+  // second row); evict at 32 instead of past it (red: first row).
+  __resetSecrets();
+  const key = (i: number) => `k3yS3cr3t${String(i).padStart(4, '0')}`;
+  const seen = () => Array.from({ length: 33 }, (_, i) => scrubUrls(`invalid key ${key(i)}`) === 'invalid key [redacted]');
+  for (let i = 0; i < 32; i++) rememberSecret(`https://rpc.example.org/${key(i)}`);
+  eq('32 remembered URLs: every key taken out', seen().slice(0, 32).every(Boolean), true);
+  rememberSecret(`https://rpc.example.org/${key(32)}`);
+  eq('the 33rd pushes the first out', seen(), [false, ...Array(32).fill(true)]);
+  __resetSecrets();
+}
+{
+  // A remembered RPC URL that is a prefix of another URL in the text: taken out by value first, it
+  // left `[redacted]/v2/KEY`, which the URL pattern no longer reads as a URL, so the key was printed.
+  // The URL scrub runs first, then the remembered values. Red on 115c888 (every row).
+  // Mutant: redactKnown before the URL replace in scrubUrls (red: every row).
+  __resetSecrets();
+  rememberSecret('https://rpc.example.org');
+  const KEY = 'PRIVATEKEY123';
+  for (const [name, text] of [
+    ['path key', `fetch failed: https://rpc.example.org/v2/${KEY}`],
+    ['json-escaped slashes', `{"url":"https:\\/\\/rpc.example.org\\/v2\\/${KEY}"}`],
+    ['percent-encoded', `url=https%3A%2F%2Frpc.example.org%2Fv2%2F${KEY}`],
+  ]) {
+    const out = scrubUrls(text);
+    check(`a URL under a remembered prefix leaves no key (${name})`, !out.toLowerCase().includes(KEY.toLowerCase()), out);
+  }
+  const stored = whyOnchain(new Error(`eth_blockNumber failed: https://rpc.example.org/v2/${KEY}`));
+  check('... nor through the on-chain index error text (why)', !stored.toLowerCase().includes(KEY.toLowerCase()), stored);
+  __resetSecrets();
+}
+{
+  // Same class, one producer: BlazeError took remembered values out of its message but did not run
+  // the URL scrub, and two client sites put a transport error's first line in that message
+  // (readError, simulate). A URL under a remembered prefix there printed its key.
+  // The constructor now runs scrubUrls (URL scrub, then remembered values). Red on 1e0783c (every row).
+  // Mutant: constructor back to redactKnown(message) (red: every row).
+  __resetSecrets();
+  rememberSecret('https://rpc.example.org');
+  const KEY = 'PRIVATEKEY123';
+  const line = `fetch failed: https://rpc.example.org/v2/${KEY}`;
+  const leaks = (s: string) => s.toLowerCase().includes(KEY.toLowerCase());
+  const direct = new BlazeError('rpc_error', `simulation: your RPC failed (${line})`);
+  check('BlazeError: a URL under a remembered prefix leaves no key in the message', !leaks(direct.message), direct.message);
+  const viaRead = (new BlazePhoenix({ rpc: mockProvider({}).provider, registry: { mode: 'embedded' } }) as unknown as
+    { readError(e: unknown, what: string): BlazeError }).readError(new Error(`${line}\nmore`), 'quote');
+  check('... nor through the client read-error path (rpc_error)', viaRead.code === 'rpc_error' && !leaks(viaRead.message), viaRead.message);
+  // viem rewrites a provider's error text, so the swap eth_call throws the raw transport error here.
+  const bs = new BlazePhoenix({ rpc: mockProvider({ allowance: 10n ** 30n }).provider, registry: { mode: 'embedded' } });
+  const ps = await bs.buildSwap({ tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 10n ** 18n, recipient: ME, from: ME });
+  const rr = (bs as unknown as { rpc: { client(id: number): Promise<object> } }).rpc;
+  const real = rr.client.bind(rr);
+  rr.client = async (id: number) => new Proxy(await real(id), {
+    get: (t, p) => p === 'call' ? async () => { throw new Error(`${line}\nmore`); } : Reflect.get(t, p),
+  });
+  const simOut = await bs.simulate(ps, ME).then(
+    (r) => `ok:${r.ok} ${r.error?.reason ?? ''}`, (e: unknown) => `${(e as BlazeError)?.code}: ${(e as Error)?.message}`);
+  check('... nor through simulate (transport failure)', simOut.startsWith('rpc_error: simulation: ') && !leaks(simOut), simOut);
+  __resetSecrets();
+}
+{
+  // Same class, the other producer: untrustedText cleaned node and token text (control characters,
+  // length) but ran no URL scrub, and simulate's ok:false reason and a decoded Error(string) reason
+  // carry it to the caller. A URL under a remembered prefix there printed its key.
+  // untrustedText now runs scrubUrls first. Red on 0b6c703 (every row).
+  // Mutant: drop scrubUrls from untrustedText (red: every row).
+  __resetSecrets();
+  rememberSecret('https://rpc.example.org');
+  const KEY = 'PRIVATEKEY123';
+  const line = `execution reverted: see https://rpc.example.org/v2/${KEY}`;
+  const leaks = (s: string) => s.toLowerCase().includes(KEY.toLowerCase());
+  const ut = untrustedText(line);
+  check('untrustedText: a URL under a remembered prefix leaves no key', !leaks(ut), ut);
+  const er = decodeRevertData(encodeErrorResult({
+    abi: [{ type: 'error', name: 'Error', inputs: [{ name: 'message', type: 'string' }] }], errorName: 'Error', args: [line] }));
+  check('... nor through a decoded Error(string) reason', er?.name === 'Error' && !leaks(String(er?.reason)), String(er?.reason));
+  const bs = new BlazePhoenix({ rpc: mockProvider({ allowance: 10n ** 30n }).provider, registry: { mode: 'embedded' } });
+  const ps = await bs.buildSwap({ tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 10n ** 18n, recipient: ME, from: ME });
+  const rr = (bs as unknown as { rpc: { client(id: number): Promise<object> } }).rpc;
+  const real = rr.client.bind(rr);
+  rr.client = async (id: number) => new Proxy(await real(id), {
+    get: (t, p) => p === 'call' ? async () => { throw new Error(`${line}\nmore`); } : Reflect.get(t, p),
+  });
+  const sim = await bs.simulate(ps, ME);
+  const reason = String(sim.error?.reason);
+  check('... nor through simulate (ok:false reason, not a transport error)', sim.ok === false && sim.error?.name === 'revert' && !leaks(reason), reason);
+  __resetSecrets();
+}
+{
+  // Same class, findToken: a candidate's read failure is reported as `reason` from the node's raw
+  // error text (viem quotes `URL: <rpc>`), cleaned and capped but never URL-scrubbed, so the key
+  // of the caller's RPC URL reached the public answer. Red on 1cf46ca.
+  // Mutant: drop scrubUrls from msg() in src/find/index.ts (red).
+  __resetSecrets();
+  const KEY = 'PRIVATEKEY123';
+  const ADDR = '0x1111111111111111111111111111111111111111';
+  const fakeFetch = (async (u: string) => new Response(JSON.stringify(String(u).includes('dexscreener')
+    ? { pairs: [{ chainId: 'base', baseToken: { address: ADDR, symbol: 'ZZTOP', name: 'ZZTOP' }, quoteToken: {} }] }
+    : { coins: [] }), { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch;
+  const out = await findToken({ query: 'ZZTOP', chainId: 8453, rpc: `http://127.0.0.1:9/v2/${KEY}`, sources: 'centralized', fetch: fakeFetch })
+    .then((r) => JSON.stringify(r, (_k, v) => typeof v === 'bigint' ? String(v) : v), (e: unknown) => `threw: ${(e as Error)?.message}`);
+  const at = out.indexOf(KEY);
+  check('findToken: a candidate read failure on an unreachable RPC leaves no key in the answer', at < 0 && out.includes('"reason"'),
+    at < 0 ? out.slice(0, 160) : out.slice(Math.max(0, at - 120), at + 20));
+  __resetSecrets();
+}
+{
+  // The vectors shared with the Hermes plugin and the MCP server (same bytes, same sha256), redact layer:
+  // every expected answer, null where the text is withheld. The seal layer answers a question the SDK
+  // does not ask (sealing whole answers), so its cases are counted, not run.
+  // Green-only (the function is new). Mutants: drop F3 from FORMS (red: escaped slashes, json-escaped
+  // query value); `if (false)` for the SHORT credential check (red: both withhold rows).
+  const raw = readFileSync(new URL('../test/fixtures/scrub-vectors.json', import.meta.url));
+  eq('scrub vectors: same bytes as Hermes and MCP', createHash('sha256').update(raw).digest('hex'), 'a9c93336dee2cdeb43e42441a26fd7d2c2d8e1a74ea9062baa75d63186d03d5a');
+  const V = JSON.parse(raw.toString('utf8')) as { short: number; mark: string; cases: { name: string; layer: string; secrets: string[]; text: string; expect: string | null }[] };
+  eq('scrub vectors: short length and mark', [V.short, V.mark], [SECRET_SHORT, SECRET_MARK]);
+  eq('scrub vectors: 37 redact and 12 seal cases', [V.cases.filter((c) => c.layer === 'redact').length, V.cases.filter((c) => c.layer === 'seal').length], [37, 12]);
+  for (const c of V.cases.filter((x) => x.layer === 'redact')) eq(`scrub vector: ${c.name}`, redactSecrets(c.text, c.secrets), c.expect);
 }
 
 console.log(`\n${failed === 0 ? '✅' : '❌'} ${passed} passed, ${failed} failed\n`);

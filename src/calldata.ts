@@ -86,7 +86,9 @@ export function verifySwapExactIn(data: Hex, want: SwapExpectation): DecodedSwap
   if (got.amountIn !== want.amountIn) bad.push(`amountIn ${got.amountIn} ≠ ${want.amountIn}`);
   if (got.recipient.toLowerCase() !== want.recipient.toLowerCase()) bad.push(`recipient ${got.recipient} ≠ ${want.recipient}`);
   if (got.deadline !== want.deadline) bad.push(`deadline ${got.deadline} ≠ ${want.deadline}`);
-  if (got.userMinOut < want.minOutAtLeast) bad.push(`userMinOut ${got.userMinOut} < required ${want.minOutAtLeast}`);
+  // `bigint < undefined` is false: a missing floor would pass any minimum. Only a bigint is a floor.
+  if (typeof want.minOutAtLeast !== 'bigint') bad.push(`minOutAtLeast ${String(want.minOutAtLeast)} is not a bigint`);
+  else if (got.userMinOut < want.minOutAtLeast) bad.push(`userMinOut ${got.userMinOut} < required ${want.minOutAtLeast}`);
   if (got.userMinOut === 0n) bad.push('userMinOut is zero');
   if (!routeIsConsistent(got.route, want.tokenIn, want.tokenOut)) bad.push('route does not connect tokenIn → tokenOut');
   if (want.route && routeFingerprint(got.route) !== routeFingerprint(want.route)) bad.push('encoded route differs from the previewed route');

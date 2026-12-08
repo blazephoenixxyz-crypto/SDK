@@ -162,6 +162,9 @@ export interface UsdLegReading {
   /** Route.expectedImpactBps and the route's hops, from the same previewPlan answer (optional). */
   impactBps?: bigint;
   route?: UsdRouteHop[];
+  /** Preview.canExecute from the same answer: false = the Router would not execute this leg, so it
+   *  is not measured. Absent = not read (readings from before this field). */
+  canExecute?: boolean;
   error?: string;
 }
 export interface UsdViaReading { path: Address[]; legs: UsdLegReading[] }
@@ -262,6 +265,7 @@ function measure(v: UsdViaReading): UsdVia {
   if (v.legs.length < 1 || v.legs.length > 2) return no('a via has one or two legs');
   for (const l of v.legs) {
     if (l.error !== undefined) return no(l.error);
+    if (l.canExecute === false) return no('canExecute is false: the Router would not execute this leg');
     if (l.hops === 0) return no('the Quoter found no route (0 hops)');
     if (l.netOut === undefined || l.netOut === 0n) return no('netOut is 0: no measurement, not a price of 0');
   }
@@ -320,6 +324,8 @@ function referenceOf(r: UsdReadings): UsdReference {
 
 export function usdFromVias(r: UsdReadings): UsdValue {
   checkAmount(r.amountIn);
+  const d = r.tokenDecimals;
+  if (d !== null && (!Number.isInteger(d) || d < 0 || d > 255)) throw new BlazeError('bad_request', 'tokenDecimals: an integer 0..255, or null');
   const identity = same(r.token, r.dollarToken);
   const vias: UsdVia[] = identity
     ? [{ path: [r.dollarToken], status: 'identity', usd: r.amountIn, legs: [] }]

@@ -19,6 +19,9 @@
  * - No module state: no cache, so a failure is never remembered.
  */
 
+import { MAX_BODY_BYTES } from './resilience.js';
+import { tokenText } from './text.js';
+
 export const THIRD_PARTY_LABEL = 'Third-party data source';
 export const THIRD_PARTY_NOTE =
   'Third-party services are run by their own teams, not by BlazePhoenix. BlazePhoenix is not responsible for their data, availability or results.';
@@ -29,7 +32,6 @@ export const THIRD_PARTY_TIMEOUT_MS = 4000;
 
 const STOCKGUARD = { name: 'StockGuard', url: 'https://stockguard.dev' } as const;
 const PROOF_OF_STOCK = { name: 'Proof of Stock', url: 'https://proofofstock.com' } as const;
-const MAX_BODY_CHARS = 2_000_000;
 const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
 /** StockGuard publishes one board, for Base. */
 const STOCKGUARD_CHAIN_ID = 8453;
@@ -117,7 +119,11 @@ const tag = (p: { name: string; url: string }): ProviderTag =>
   ({ label: THIRD_PARTY_LABEL, note: THIRD_PARTY_NOTE, provider: p.name, providerUrl: p.url });
 
 const finite = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
-const str = (v: unknown): string | null => (typeof v === 'string' ? v : null);
+/** Provider text as token text: visible characters on one line, at most `max` chars (64, as for a
+ *  token's symbol or name). It reaches callers that may be agents, so it is never passed raw. */
+const str = (v: unknown, max = 64): string | null => (typeof v === 'string' ? tokenText(v, max) : null);
+/** The provider's disclaimer is prose: capped like other free text (find's error messages, 200). */
+const DISCLAIMER_MAX = 200;
 const isObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 
@@ -166,11 +172,13 @@ async function getJson(url: string, o: ThirdPartyOptions): Promise<unknown> {
         if (!reader) return res.text();
         const dec = new TextDecoder();
         let text = '';
+        let bytes = 0;
         for (;;) {
           const { done, value } = await reader.read();
           text += dec.decode(value, { stream: !done });
           if (done) return text;
-          if (text.length > MAX_BODY_CHARS) {
+          bytes += value?.byteLength ?? 0;
+          if (bytes > MAX_BODY_BYTES) {
             reader.cancel().catch(() => {});
             controller.abort();
             return null;
@@ -179,7 +187,7 @@ async function getJson(url: string, o: ThirdPartyOptions): Promise<unknown> {
       })(),
       deadline,
     ]);
-    if (typeof body !== 'string' || body.length > MAX_BODY_CHARS) return null;
+    if (typeof body !== 'string' || new TextEncoder().encode(body).length > MAX_BODY_BYTES) return null;
     return JSON.parse(body) as unknown;
   } catch {
     // third-party failure is never the caller's failure: report unavailable
@@ -223,7 +231,7 @@ export async function stockGuardNav(o: ThirdPartyOptions): Promise<NavSignal> {
   const generatedAt = finite(board.generatedAt);
   const common = {
     checkedAt: generatedAt === null ? null : safeIso(generatedAt),
-    providerDisclaimer: str(board.disclaimer),
+    providerDisclaimer: str(board.disclaimer, DISCLAIMER_MAX),
   };
   const want = address.toLowerCase();
   const row = board.rows.find((r) => isObject(r) && typeof r.address === 'string' && r.address.toLowerCase() === want);
@@ -297,9 +305,10 @@ export async function proofOfStockIssuer(o: ThirdPartyOptions): Promise<IssuerSi
   const imp = body.impostor;
   if (isObject(imp) && Array.isArray(imp.kinds) && imp.kinds.some((k) => typeof k === 'string' && STRONG_IMPOSTOR_KINDS.has(k))
       && typeof imp.imitates_symbol === 'string') {
-    const la = str(imp.listed_address);
-    return issuerResult('impostor', `Not on ${pos.issuer}'s list; resembles listed ${imp.imitates_symbol}`, chainId, {
-      ...base, checkedAt, imitatesSymbol: imp.imitates_symbol,
+    const la = typeof imp.listed_address === 'string' ? imp.listed_address : null;
+    const imitates = tokenText(imp.imitates_symbol);
+    return issuerResult('impostor', `Not on ${pos.issuer}'s list; resembles listed ${imitates}`, chainId, {
+      ...base, checkedAt, imitatesSymbol: imitates,
       listedAddress: la !== null && ADDRESS.test(la) ? la.toLowerCase() : null,
     });
   }
