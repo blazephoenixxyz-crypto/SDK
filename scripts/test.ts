@@ -291,20 +291,22 @@ for (const s of ['url: https%3A%2F%2FSECRET%2Fpart@rpc.example/path', 'url: http
   front.closeAllConnections(); front.close(); target.closeAllConnections(); target.close();
 
   // Past the cap the read is cancelled, so the rest of the answer is not left pending on the
-  // connection. fetch is replaced for this one call by an answer that never ends and counts its
-  // cancels. Mutant: drop `await reader.cancel().catch(() => {});` from cappedFetch (red: 0 cancels).
+  // connection. fetch is replaced for this one call by an answer of 128 chunks of 65,536 bytes
+  // (8,388,608 bytes, about twice the cap; finite, so a transport that drops the cap fails here
+  // instead of reading without end) that counts its pulls and cancels.
+  // Mutant: drop `await reader.cancel().catch(() => {});` from cappedFetch (red: 0 cancels).
   const realFetch = globalThis.fetch;
   let cancelled = 0, pulled = 0;
   globalThis.fetch = (async () => new Response(new ReadableStream<Uint8Array>({
-    pull(c) { pulled++; c.enqueue(new Uint8Array(65_536).fill(32)); },
+    pull(c) { if (++pulled > 128) c.close(); else c.enqueue(new Uint8Array(65_536).fill(32)); },
     cancel() { cancelled++; },
   }), { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch;
-  let endless: string;
+  let twice: string;
   try {
-    try { await new RpcRouter({ base: url }, { retries: 0, timeoutMs: 10_000 }).client('base'); endless = 'read'; }
-    catch (e) { endless = e instanceof BlazeError ? e.code : 'not a BlazeError'; }
+    try { await new RpcRouter({ base: url }, { retries: 0, timeoutMs: 10_000 }).client('base'); twice = 'read'; }
+    catch (e) { twice = e instanceof BlazeError ? e.code : 'not a BlazeError'; }
   } finally { globalThis.fetch = realFetch; }
-  eq('an endless RPC answer is refused past the cap and its read cancelled once', [endless, cancelled, pulled <= Math.ceil(CAP / 65_536) + 2], ['rpc_error', 1, true]);
+  eq('an RPC answer of twice the cap is refused at the cap and its read cancelled once', [twice, cancelled, pulled <= Math.ceil(CAP / 65_536) + 2], ['rpc_error', 1, true]);
 }
 {
   const env = { BLAZEPHOENIX_RPC_BASE: 'https://a.example.com, https://b.example.com', BLAZEPHOENIX_RPC_1: 'https://c.example.com' };
