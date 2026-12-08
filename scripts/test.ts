@@ -29,7 +29,7 @@ import {
   type QuotedDepthPoint, type QuotedPriceAggregate, type QuotedPricePoint,
 } from '../src/crossChain.js';
 import { MULTICALL3, MULTICALL3_ABI, USD_MAX_VIAS, usdFromVias, usdReferenceSizes, type UsdReadings } from '../src/usd.js';
-import { MARK as SECRET_MARK, SHORT as SECRET_SHORT, redactSecrets } from '../src/redact.js';
+import { MARK as SECRET_MARK, SHORT as SECRET_SHORT, __resetSecrets, redactSecrets, rememberSecret } from '../src/redact.js';
 import type { Address, Hex, Hop, Preview, Route } from '../src/types.js';
 
 let passed = 0, failed = 0;
@@ -2993,11 +2993,12 @@ console.log('thirdParty');
 {
   // A node may print the configured key without the URL shape scrubUrls looks for: without its scheme,
   // or the key alone. Every URL the SDK is configured with is known, so it is taken out by value.
-  // Last in this file: the known URLs are process-wide, and this one has short segments ("v2").
+  // The known URLs are process-wide: the block starts and ends with none remembered.
   // Red on 4b47e46 (the key stayed in the message and in every cause). Mutants: scrubUrls skips the
   // known-secret pass (red: both rows and the scrubUrls eq); BlazeError keeps its message as given
   // (red: both rows); urlTransport does not remember its URL (red: both rows and the scrubUrls eq).
   const KEY = 'k3yS3cr3tAbCdEf';
+  __resetSecrets();
   transportFrom(`https://rpc.example.org/v2/${KEY}`);
   for (const [name, text] of [['url without scheme', `POST rpc.example.org/v2/${KEY}: 401`], ['bare key', `invalid key ${KEY}`]]) {
     const e = new BlazeError('rpc_error', text, { cause: new Error(text, { cause: text }) });
@@ -3006,6 +3007,40 @@ console.log('thirdParty');
     check(`a configured RPC key leaves no error text (${name})`, chain.length === 3 && chain.every((m) => !m.toLowerCase().includes(KEY.toLowerCase())), chain.join(' | '));
   }
   eq('scrubUrls takes a configured key out by value', scrubUrls(`invalid key ${KEY}`), 'invalid key [redacted]');
+  __resetSecrets();
+}
+{
+  // Only pieces of 8 characters or more of a configured URL are remembered: a short query value, path
+  // segment or user is not searched for, so it cannot turn every error text of the process into a
+  // withheld one or cut "v2" out of every message. Longer pieces (the key) are still taken out.
+  // Red on 97349f2 (a value under 4 characters withheld every text; pieces of 4-7 were cut out).
+  // Mutants: the remembered minimum at 7 or 9 (red: the 7/8 row); at 4, the shared rule (red: the
+  // process throws on the short value); short path segments still cut where they stand alone (red:
+  // the readable-message row).
+  __resetSecrets();
+  const KEY = 'k3yS3cr3tAbCdEf';
+  transportFrom(`https://rpc.example.org/v2/${KEY}?chain=1`);
+  eq('a short value in a configured URL leaves a normal message readable', new BlazeError('rpc_error', 'quote: no v2 pool on chain 1').message, 'quote: no v2 pool on chain 1');
+  eq('... and the key in it is still taken out', new BlazeError('rpc_error', `invalid key ${KEY}`).message, 'invalid key [redacted]');
+  __resetSecrets();
+  rememberSecret('https://rpc.example.org/a?key=abcdefg');
+  rememberSecret('https://rpc.example.org/b?key=abcdefgh');
+  eq('a remembered value of 7 characters is not searched, one of 8 is', [scrubUrls('got abcdefg'), scrubUrls('got abcdefgh')], ['got abcdefg', 'got [redacted]']);
+  __resetSecrets();
+}
+{
+  // The remembered URLs are capped at 32, first in first out: a process that builds clients for ever
+  // does not grow the list (and the work per error text) without bound.
+  // Red on 97349f2 (no cap: the first key was still taken out after 33 URLs). Mutants: no cap (red:
+  // second row); evict at 32 instead of past it (red: first row).
+  __resetSecrets();
+  const key = (i: number) => `k3yS3cr3t${String(i).padStart(4, '0')}`;
+  const seen = () => Array.from({ length: 33 }, (_, i) => scrubUrls(`invalid key ${key(i)}`) === 'invalid key [redacted]');
+  for (let i = 0; i < 32; i++) rememberSecret(`https://rpc.example.org/${key(i)}`);
+  eq('32 remembered URLs: every key taken out', seen().slice(0, 32).every(Boolean), true);
+  rememberSecret(`https://rpc.example.org/${key(32)}`);
+  eq('the 33rd pushes the first out', seen(), [false, ...Array(32).fill(true)]);
+  __resetSecrets();
 }
 {
   // The vectors shared with the Hermes plugin and the MCP server (same bytes, same sha256), redact layer:

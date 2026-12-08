@@ -133,13 +133,13 @@ function splitUrl(url: string): Parts {
   return { netloc, path, query, frag, user, pw, at: at !== '', host: host.toLowerCase(), bare: url.replace(/^[A-Za-z][A-Za-z0-9+.-]*:\/\//, '') };
 }
 
-function longsOf(pieces: readonly string[]): Set<string> {
+function longsOf(pieces: readonly string[], min = SHORT): Set<string> {
   const out = new Set<string>();
   for (const a of pieces) {
     if (!a) continue;
     for (const form of FORMS) for (const f of form(a)) {
       const k = sk(f);
-      if (cps(k) >= SHORT) out.add(k);
+      if (cps(k) >= min) out.add(k);
     }
   }
   return out;
@@ -206,9 +206,11 @@ function alone(text: string, k: string): string {
 
 type Keys = { longs: string[]; shorts: string[] };
 
-/** The skeletons to take out for secrets; null when a query value, user, password or fragment is
- *  under SHORT: it cannot be removed safely, so the text is withheld. */
-function keysOf(secrets: Iterable<string>): Keys | null {
+/** The skeletons to take out for secrets. A piece under min (skeleton length) is not searched. At
+ *  min = SHORT (the shared rule): null when a query value, user, password or fragment is under SHORT,
+ *  as it cannot be removed safely and the text is withheld; a shorter path segment is removed where it
+ *  stands alone. Above SHORT (the remembered URLs) a shorter piece is only left out, never null. */
+function keysOf(secrets: Iterable<string>, min = SHORT): Keys | null {
   const longs = new Set<string>();
   const shorts = new Set<string>();
   for (const url of secrets) {
@@ -223,12 +225,13 @@ function keysOf(secrets: Iterable<string>): Keys | null {
     }
     creds.push(p.user, p.pw, p.frag);
     creds = [...creds, ...creds.map(unquote)].filter((c) => c);
-    if (creds.some((c) => cps(sk(c)) < SHORT)) return null;
+    if (min === SHORT && creds.some((c) => cps(sk(c)) < SHORT)) return null;
     let segs = p.path.split('/').filter((s) => s);
     segs = [...segs, ...segs.map(unquote)];
-    for (const k of longsOf([url, p.bare, p.netloc, p.host, p.path, p.query, ...creds, ...segs])) longs.add(k);
-    if (p.at) longs.add(sk(base64(`${unquote(p.user)}:${unquote(p.pw)}`))); // F5 Basic
-    for (const s of segs) if (cps(sk(s)) > 0 && cps(sk(s)) < SHORT) shorts.add(s);
+    for (const k of longsOf([url, p.bare, p.netloc, p.host, p.path, p.query, ...creds, ...segs], min)) longs.add(k);
+    const basic = sk(base64(`${unquote(p.user)}:${unquote(p.pw)}`)); // F5 Basic
+    if (p.at && cps(basic) >= min) longs.add(basic);
+    if (min === SHORT) for (const s of segs) if (cps(sk(s)) > 0 && cps(sk(s)) < SHORT) shorts.add(s);
   }
   const byKey = [...shorts].sort((a, b) => cps(sk(b)) - cps(sk(a)) || cmp(sk(a), sk(b)) || cmp(a, b));
   return { longs: order(longs), shorts: byKey.map(sk) };
@@ -256,23 +259,34 @@ export function redactSecrets(text: string, secrets: readonly string[]): string 
   return keys === null ? null : apply(text, keys);
 }
 
-/** What an error says instead of a text that cannot be redacted safely. */
-export const WITHHELD = 'error text withheld: it could carry your RPC key';
+/** The shortest piece of a remembered URL that is searched for (skeleton length). A shorter query
+ *  value, user, path segment... is left to the URL-shaped scrub (scrubUrls): searching every error
+ *  text for it would withhold or cut up normal messages ("v2", "chain=1"). */
+const KNOWN_MIN = 8;
+/** How many configured URLs are remembered, first in first out. */
+const KNOWN_MAX = 32;
 
-// Every RPC URL this process was configured with (rememberSecret), and their keys, computed once per new URL.
+// The last KNOWN_MAX RPC URLs this process was configured with (rememberSecret), and their keys.
 const known = new Set<string>();
-let knownKeys: Keys | null = { longs: [], shorts: [] };
+let knownKeys: Keys = { longs: [], shorts: [] };
 
-/** Remember an RPC URL the SDK was configured with: from now on no error text carries any piece of it. */
+/** Remember an RPC URL the SDK was configured with: from now on no error text carries any of its
+ *  pieces of KNOWN_MIN characters or more. */
 export function rememberSecret(url: string): void {
   const u = url.trim();
   if (!u || known.has(u)) return;
   known.add(u);
-  knownKeys = keysOf(known);
+  if (known.size > KNOWN_MAX) known.delete(known.values().next().value as string);
+  knownKeys = keysOf(known, KNOWN_MIN)!; // never null above SHORT
 }
 
-/** text with every piece of every remembered RPC URL taken out (redactSecrets), or WITHHELD. */
+/** Test hook: forget every remembered URL. */
+export function __resetSecrets(): void {
+  known.clear();
+  knownKeys = { longs: [], shorts: [] };
+}
+
+/** text with every remembered piece of every remembered RPC URL taken out (rememberSecret). */
 export function redactKnown(text: string): string {
-  if (known.size === 0) return text;
-  return knownKeys === null ? WITHHELD : apply(text, knownKeys);
+  return known.size === 0 ? text : apply(text, knownKeys);
 }

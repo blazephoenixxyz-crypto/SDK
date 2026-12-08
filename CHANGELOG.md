@@ -18,8 +18,10 @@
   the scheme, the host alone, a path segment, a query value, user or password, the key alone, upper
   case, slash-escaped, split by an invisible character. Before, only text shaped like a URL was scrubbed.
 - The rule is the one of the Hermes plugin and the MCP server, pinned by the same 37 redact vectors
-  (`test/fixtures/scrub-vectors.json`). When a configured URL has a query value, user, password or
-  fragment under 4 characters, it cannot be taken out safely: the text is withheld and the `code` stays.
+  (`test/fixtures/scrub-vectors.json`). Only pieces of 8 characters or more are remembered: a shorter
+  query value, user, password, fragment or path segment is left to the URL-shaped scrub alone, so a
+  short value (`?chain=1`, `/v2/`) never withholds or cuts up normal messages. The last 32 configured
+  URLs are remembered, first in first out.
 
 ### CodeRabbit review fixes: findToken (on-chain index, third-party sources) and crossChainAverage
 
