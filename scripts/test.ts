@@ -16,6 +16,7 @@ import {
 import { EMBEDDED_DEPLOYMENTS, featuresOf, matchesSelector } from '../src/deployments.js';
 import { Registry } from '../src/registry.js';
 import { fromCoinGecko } from '../src/find/sources.js';
+import { findToken } from '../src/find/index.js';
 import { RpcRouter, isAllowedRpcUrl, redact, rpcFromEnv, scrubUrls, transportFrom } from '../src/rpc.js';
 import {
   decodeSwapExactIn, encodeSwapExactIn, minOutFor, tightenMinOut, verifySwapExactIn,
@@ -3492,6 +3493,24 @@ console.log('thirdParty');
   const sim = await bs.simulate(ps, ME);
   const reason = String(sim.error?.reason);
   check('... nor through simulate (ok:false reason, not a transport error)', sim.ok === false && sim.error?.name === 'revert' && !leaks(reason), reason);
+  __resetSecrets();
+}
+{
+  // Same class, findToken: a candidate's read failure is reported as `reason` from the node's raw
+  // error text (viem quotes `URL: <rpc>`), cleaned and capped but never URL-scrubbed, so the key
+  // of the caller's RPC URL reached the public answer. Red on 1cf46ca.
+  // Mutant: drop scrubUrls from msg() in src/find/index.ts (red).
+  __resetSecrets();
+  const KEY = 'PRIVATEKEY123';
+  const ADDR = '0x1111111111111111111111111111111111111111';
+  const fakeFetch = (async (u: string) => new Response(JSON.stringify(String(u).includes('dexscreener')
+    ? { pairs: [{ chainId: 'base', baseToken: { address: ADDR, symbol: 'ZZTOP', name: 'ZZTOP' }, quoteToken: {} }] }
+    : { coins: [] }), { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch;
+  const out = await findToken({ query: 'ZZTOP', chainId: 8453, rpc: `http://127.0.0.1:9/v2/${KEY}`, sources: 'centralized', fetch: fakeFetch })
+    .then((r) => JSON.stringify(r, (_k, v) => typeof v === 'bigint' ? String(v) : v), (e: unknown) => `threw: ${(e as Error)?.message}`);
+  const at = out.indexOf(KEY);
+  check('findToken: a candidate read failure on an unreachable RPC leaves no key in the answer', at < 0 && out.includes('"reason"'),
+    at < 0 ? out.slice(0, 160) : out.slice(Math.max(0, at - 120), at + 20));
   __resetSecrets();
 }
 {

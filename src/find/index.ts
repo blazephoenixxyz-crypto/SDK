@@ -9,7 +9,7 @@ import { createPublicClient, getAddress, parseAbi, type Address, type Hex } from
 import { BlazePhoenix } from '../client.js';
 import { CHAINS, resolveChain } from '../constants.js';
 import { BlazeError } from '../errors.js';
-import { transportFrom, type RpcSource } from '../rpc.js';
+import { scrubUrls, transportFrom, type RpcSource } from '../rpc.js';
 import type { UsdValue } from '../usd.js';
 import { lookalike, skeleton, tokenText, visibleText, type LookalikeReport } from '../text.js';
 import { runXray, type Transport as XrayTransport, type XrayReport } from '../xray/index.js';
@@ -208,7 +208,7 @@ export interface FindTokenResult {
   basis: string;
 }
 
-const msg = (e: unknown) => tokenText(e instanceof Error ? e.message : String(e), 200);
+const msg = (e: unknown) => tokenText(scrubUrls(e instanceof Error ? e.message : String(e)), 200);
 const lc = (a: string) => a.toLowerCase();
 
 function validSizes(sizes: readonly number[]): readonly number[] {

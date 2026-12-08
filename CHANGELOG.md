@@ -67,6 +67,7 @@
   `https://rpc.example.org/v2/KEY`) left `[redacted]/v2/KEY`, which no longer reads as a URL.
 - `BlazeError` runs `scrubUrls` on its message (it ran only the remembered values), so a transport error's first line quoted by `rpc_error` (read errors, `simulate`) no longer prints a key under a remembered prefix.
 - Untrusted node and token text (`simulate`'s `ok:false` reason, a decoded `Error(string)` reason) now runs `scrubUrls` before it is cleaned and capped, so an RPC URL quoted there no longer prints its key.
+- `findToken`: a candidate's read-failure `reason` (node error text, which quotes the RPC URL) now runs `scrubUrls` before it is cleaned and capped, so the key of your RPC URL no longer reaches the answer.
 ### Remote JSON bodies are capped
 
 - The deployment registry document and the findToken third-party sources (CoinGecko, Dexscreener)
