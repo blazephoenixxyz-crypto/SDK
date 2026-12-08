@@ -2635,6 +2635,9 @@ console.log('crossChain · crossChainPrice / crossChainAverage (RPC)');
 //   m28 the browser init drops referrerPolicy: 'no-referrer'          -> 'tp user-agent browser' goes red
 //   m29 getJson reads a native body with text() (no chunked cap)      -> 'tp a streamed body past the cap is cancelled early' goes red
 //   m30 getJson calls body.getReader() without checking it exists     -> 'tp a Node Readable body falls back to text()' goes red
+//   m31 a provider text field read raw (str() without tokenText)      -> 'tp provider text: ...' rows for StockGuard and Proof of Stock listed go red
+//   m32 imitates_symbol read raw (headline and imitatesSymbol)        -> 'tp provider text: ... (impostor)' rows go red
+//   m33 listed_address read through str() (tokenText trims it)        -> 'tp provider text: a padded listed_address is not an address' goes red
 // Not tested: a runtime without `process` (a browser without document stub); the `document` stub
 // stands in for the browser.
 console.log('thirdParty');
@@ -2830,6 +2833,52 @@ console.log('thirdParty');
     eq('tp hostile row: string NAV is no_nav, bad time is null', [h.status, h.symbol, h.navUsd, h.checkedAt], ['no_nav', 'AAPLc', null, null]);
     const listedOdd = await tp.proofOfStockIssuer({ chainId: 8453, address: '0xb200000000000000000000C2e324d24d7eEcd1fb', fetch: async () => ({ status: 200, text: async () => '{"listed":"yes"}' }) });
     eq('tp issuer: non-boolean listed is unavailable', listedOdd.status, 'unavailable');
+    {
+      // Provider text reaches the caller (possibly an agent) as visible text on one line, capped like
+      // token text: symbol, issuer, checkedAt and imitatesSymbol at 64 chars, the disclaimer at 200.
+      // Expected values are written out by hand. U+202E and other controls become a space, a line
+      // break becomes a space, runs of spaces collapse, and past the cap the text ends in '…'.
+      // Red on 4b47e46 (the provider's strings were passed through raw).
+      // Mutant m31: str() returns the string raw (red: the StockGuard and Proof of Stock listed rows).
+      // Mutant m32: imitates_symbol read raw into headline and imitatesSymbol (red: the impostor rows).
+      const A = '0xb200000000000000000000C2e324d24d7eEcd1fb';
+      const serve = (b: unknown) => async () => ({ status: 200, text: async () => JSON.stringify(b) });
+      const row = board.rows.find((r: any) => typeof r.address === 'string' && r.address.toLowerCase() === A.toLowerCase());
+      const sg = (disclaimer: string, symbol: string) =>
+        tp.stockGuardNav({ chainId: 8453, address: A, fetch: serve({ ...board, disclaimer, rows: [{ ...row, symbol }] }) });
+      const hostileSg = await sg('Data‮ only.\nNot advice.', 'AAP‮Lc\nX');
+      eq('tp provider text: StockGuard bidi and line break removed', [hostileSg.status, hostileSg.symbol, hostileSg.providerDisclaimer],
+        ['ok', 'AAP Lc X', 'Data only. Not advice.']);
+      const overSg = await sg('D'.repeat(201), 'S'.repeat(65));
+      eq('tp provider text: StockGuard past the cap is cut (65 -> 64, 201 -> 200)', [overSg.symbol, overSg.providerDisclaimer],
+        [`${'S'.repeat(64)}…`, `${'D'.repeat(200)}…`]);
+      const atSg = await sg('D'.repeat(200), 'S'.repeat(64));
+      eq('tp provider text: StockGuard at the cap is unchanged', [atSg.symbol, atSg.providerDisclaimer], ['S'.repeat(64), 'D'.repeat(200)]);
+      const blankSg = await sg('‮\n', '\u0000‮');
+      eq('tp provider text: StockGuard control-only text is empty, not null', [blankSg.symbol, blankSg.providerDisclaimer], ['', '']);
+      const listedBody = golden.proofofstock.cases[0].response.body;
+      const listed = await tp.proofOfStockIssuer({ chainId: 8453, address: A, fetch: serve({
+        ...listedBody, issuer: 'coin‮base\nX', symbol: 'S'.repeat(65), checked_at: '2026-11-30T17:22:35.465Z‮\n' }) });
+      eq('tp provider text: Proof of Stock listed fields sanitized and capped', [listed.status, listed.issuer, listed.symbol, listed.checkedAt],
+        ['listed', 'coin base X', `${'S'.repeat(64)}…`, '2026-11-30T17:22:35.465Z']);
+      const impCase = golden.proofofstock.cases.find((c: any) => c.name === 'issuer_impostor');
+      const imp = (imitates: string) => tp.proofOfStockIssuer({ ...impCase.input, fetch: serve({
+        ...impCase.response.body, impostor: { ...impCase.response.body.impostor, imitates_symbol: imitates } }) });
+      const hostileImp = await imp('AAP‮Lc\nX');
+      eq('tp provider text: imitates_symbol sanitized in headline and field (impostor)', [hostileImp.status, hostileImp.headline, hostileImp.imitatesSymbol],
+        ['impostor', "Not on Coinbase's list; resembles listed AAP Lc X", 'AAP Lc X']);
+      const overImp = await imp('I'.repeat(65));
+      eq('tp provider text: imitates_symbol past the cap is cut (impostor)', [overImp.headline, overImp.imitatesSymbol],
+        [`Not on Coinbase's list; resembles listed ${'I'.repeat(64)}…`, `${'I'.repeat(64)}…`]);
+      // listed_address is matched as sent, never trimmed into an address: a padded one stays null.
+      // Mutant: read it through str() (now tokenText, which trims) (red: this row).
+      const padded = await tp.proofOfStockIssuer({ ...impCase.input, fetch: serve({
+        ...impCase.response.body, impostor: { ...impCase.response.body.impostor, listed_address: ' 0xb200000000000000000000c2e324d24d7eecd1fb\n' } }) });
+      eq('tp provider text: a padded listed_address is not an address (impostor)', [padded.status, padded.listedAddress], ['impostor', null]);
+      const plainImp = await imp('AAPLc');
+      eq('tp provider text: normal text unchanged (impostor)', [plainImp.headline, plainImp.imitatesSymbol],
+        ["Not on Coinbase's list; resembles listed AAPLc", 'AAPLc']);
+    }
     const saved = (globalThis as any).fetch;
     try {
       (globalThis as any).fetch = undefined;

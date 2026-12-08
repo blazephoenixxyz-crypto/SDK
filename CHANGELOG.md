@@ -11,6 +11,13 @@
   ladder needs it from the first); one when `decimals()` fails and the direct route touches no other
   token. The bound stays at most 4.
 
+### Third-party signals: provider text is sanitized and capped
+
+- `stockGuardNav` and `proofOfStockIssuer` pass every provider string through `tokenText`: invisible
+  and control characters (bidi overrides included) become a space, line breaks and runs of spaces
+  collapse to one, and the text is capped with a trailing `…`. `symbol`, `issuer`, `checkedAt` and
+  `imitatesSymbol` (also in the impostor `headline`) at 64 chars, `providerDisclaimer` at 200.
+
 ### CodeRabbit review fixes: findToken (on-chain index, third-party sources) and crossChainAverage
 
 - `Discovery.target.confirmationsKnown` (new, optional): `indexStatus` now reports the confirmation
