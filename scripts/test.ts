@@ -383,6 +383,62 @@ console.log('registry');
     if (status === 200) check('registry: a 200 body is read, not cancelled (control)', cancelled === 0, String(cancelled));
     else check(`registry and CoinGecko: an HTTP ${status} body is cancelled, not read`, cancelled === 1 && cgCancelled >= 1 && cg === 'done', `${cancelled} ${cgCancelled} ${cg}`);
   }
+  {
+    // readJson holds at most 2_000_000 bytes of an untrusted JSON document (bytes as received, the unit
+    // of the API and the MCP), the same cap as the third-party reader.
+    // Past it the read is cancelled at once and fails by name; a body exactly at the cap is read.
+    // Red on 4b47e46 (no cap: the endless body is read until the deadline, the cap+1 bodies parse).
+    // Mutant: drop the cap check in the reader loop (red: 'readJson: a streamed body past the cap is
+    // cancelled early', 'readJson: a streamed body of cap+1 chars is refused' and the registry row).
+    // Mutant: keep the cap check but drop its reader.cancel() (red: 'readJson: a streamed body past the cap is cancelled early').
+    // Mutant: drop the cap check on the text() branch (red: 'readJson: a text()-only body of cap+1 chars is refused').
+    const { readJson, MAX_BODY_BYTES } = await import('../src/resilience.js');
+    const CAP = 2_000_000;
+    eq('readJson: the cap is 2_000_000 bytes', MAX_BODY_BYTES, CAP);
+    const why = async (p: Promise<unknown>) => { try { await p; return 'read'; } catch (e) { return (e as Error).message; } };
+    let pulls = 0, cancelled = 0;
+    const endless = new ReadableStream<Uint8Array>({
+      async pull(c) { pulls++; await new Promise((r) => setTimeout(r, 20)); c.enqueue(new TextEncoder().encode(' '.repeat(600_000))); },
+      cancel() { cancelled++; },
+    });
+    const t0 = Date.now();
+    const endlessOut = await why(readJson(new Response(endless), 1_000));
+    eq('readJson: a streamed body past the cap is cancelled early',
+      [endlessOut, cancelled, pulls <= 6, Date.now() - t0 < 900], ['body over 2000000 bytes', 1, true, true]);
+    // A valid JSON string of exactly n chars, streamed in odd-sized chunks.
+    const doc = (n: number) => `"${'a'.repeat(n - 2)}"`;
+    const streamed = (s: string) => {
+      const bytes = new TextEncoder().encode(s);
+      let at = 0;
+      return new Response(new ReadableStream<Uint8Array>({
+        pull(c) { if (at >= bytes.length) { c.close(); return; } c.enqueue(bytes.subarray(at, at + 333_333)); at += 333_333; },
+      }));
+    };
+    const atCap = await readJson(streamed(doc(CAP)), 5_000);
+    eq('readJson: a streamed body of exactly the cap is read', [typeof atCap, (atCap as string).length], ['string', CAP - 2]);
+    eq('readJson: a streamed body of cap+1 chars is refused', await why(readJson(streamed(doc(CAP + 1)), 5_000)), 'body over 2000000 bytes');
+    // A transport with no stream reader (e.g. node-fetch) is read whole through text(): the same cap applies.
+    const textOnly = (s: string) => ({ ok: true, status: 200, body: undefined, text: async () => s, json: async () => JSON.parse(s) }) as unknown as Response;
+    const textAtCap = await readJson(textOnly(doc(CAP)), 5_000);
+    eq('readJson: a text()-only body of exactly the cap is read', (textAtCap as string).length, CAP - 2);
+    eq('readJson: a text()-only body of cap+1 chars is refused', await why(readJson(textOnly(doc(CAP + 1)), 5_000)), 'body over 2000000 bytes');
+    // Through a caller: an oversized registry document is refused by name and the embedded snapshot stays.
+    const bigWarn: string[] = [];
+    const bigReg = new Registry({ mode: 'auto', url: 'https://registry-big.example/r', onWarning: (m) => bigWarn.push(m),
+      fetchFn: (async () => streamed(doc(CAP + 1))) as unknown as typeof fetch });
+    await bigReg.ready();
+    check('registry: a document past the cap is refused by name', bigWarn.some((m) => m.includes('body over 2000000 bytes')) && bigReg.resolve(8453).version === '1.0.0', bigWarn.join(' | '));
+    // The cap counts bytes, not chars: a JSON string of 'é' (2 bytes, 1 char) at exactly the cap in
+    // bytes is read; one byte more is refused, though it is about half the cap in chars.
+    // Red on 77efbfd (the cap counted UTF-16 chars: both cap+1 rows were read). Mutant: count chars
+    // again in the reader loop (red: the streamed cap+1 row); in the text() branch (red: the text() cap+1 row).
+    const wide = (bytes: number) => `"${'é'.repeat((bytes - 2) >> 1)}${' '.repeat((bytes - 2) & 1)}"`;
+    eq('readJson: the multibyte documents measure what they claim', [new TextEncoder().encode(wide(CAP)).length, new TextEncoder().encode(wide(CAP + 1)).length, wide(CAP + 1).length <= CAP / 2 + 2], [CAP, CAP + 1, true]);
+    eq('readJson: a streamed multibyte body of exactly the cap in bytes is read', typeof await readJson(streamed(wide(CAP)), 5_000), 'string');
+    eq('readJson: a streamed multibyte body of cap+1 bytes is refused', await why(readJson(streamed(wide(CAP + 1)), 5_000)), 'body over 2000000 bytes');
+    eq('readJson: a text()-only multibyte body of exactly the cap in bytes is read', typeof await readJson(textOnly(wide(CAP)), 5_000), 'string');
+    eq('readJson: a text()-only multibyte body of cap+1 bytes is refused', await why(readJson(textOnly(wide(CAP + 1)), 5_000)), 'body over 2000000 bytes');
+  }
 
   // Two clients in one process: one download, but BOTH registries learn the new addresses.
   let downloads = 0;
@@ -2904,6 +2960,33 @@ console.log('thirdParty');
     const capNav = await tp.stockGuardNav({ chainId: 8453, address: '0xb200000000000000000000C2e324d24d7eEcd1fb', fetch: atCap });
     const capIss = await tp.proofOfStockIssuer({ chainId: 8453, address: '0xb200000000000000000000C2e324d24d7eEcd1fb', fetch: atCap });
     eq('tp the same valid answers at exactly 2,000,000 chars are read', [capNav.status, capIss.status], ['ok', 'listed']);
+    // The cap counts bytes: a valid answer carrying 'é' (2 bytes, 1 char) at exactly 2,000,000 bytes is
+    // read, one byte more is refused, through text() and through a stream.
+    // Red on 77efbfd (chars were counted: the cap+1 answers were read). Mutant: count chars again in the
+    // final check (red: the text() row); in the stream loop (red: the endless multibyte row, 7+ pulls).
+    {
+      const wideAnswer = (bytes: number) => {
+        const base = JSON.stringify({ ...board, pad: '' });
+        const room = bytes - new TextEncoder().encode(base).length;
+        return JSON.stringify({ ...board, pad: 'é'.repeat(room >> 1) }) + ' '.repeat(room & 1);
+      };
+      const asText = (n: number) => async () => ({ status: 200, text: async () => wideAnswer(n) });
+      const asStream = (n: number) => async () => {
+        const bytes = new TextEncoder().encode(wideAnswer(n));
+        return new Response(new ReadableStream<Uint8Array>({ start(c) { for (let i = 0; i < bytes.length; i += 65_537) c.enqueue(bytes.subarray(i, i + 65_537)); c.close(); } }));
+      };
+      eq('tp the multibyte answers measure what they claim', [new TextEncoder().encode(wideAnswer(2_000_000)).length, new TextEncoder().encode(wideAnswer(2_000_001)).length], [2_000_000, 2_000_001]);
+      const nav = async (f: unknown) => (await tp.stockGuardNav({ chainId: 8453, address: '0xb200000000000000000000C2e324d24d7eEcd1fb', fetch: f as any })).status;
+      eq('tp a text() answer of 2,000,000 bytes is read, 2,000,001 refused', [await nav(asText(2_000_000)), await nav(asText(2_000_001))], ['ok', 'unavailable']);
+      eq('tp a streamed answer of 2,000,000 bytes is read, 2,000,001 refused', [await nav(asStream(2_000_000)), await nav(asStream(2_000_001))], ['ok', 'unavailable']);
+      // An endless multibyte stream is dropped after the cap in bytes (4 chunks of 600,000), not in chars (7).
+      let pulls = 0, cancelled = false;
+      const endless = new ReadableStream<Uint8Array>({
+        pull(c) { pulls++; c.enqueue(new TextEncoder().encode('é'.repeat(300_000))); },
+        cancel() { cancelled = true; },
+      });
+      eq('tp an endless multibyte stream is cancelled at the cap in bytes', [await nav(async () => new Response(endless)), cancelled, pulls <= 5], ['unavailable', true, true]);
+    }
     // A native body is dropped once past the cap, not buffered whole: an endless stream is cancelled
     // after a few chunks. The same answer at the cap, streamed in odd-sized chunks, is read.
     {

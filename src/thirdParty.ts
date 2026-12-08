@@ -19,6 +19,7 @@
  * - No module state: no cache, so a failure is never remembered.
  */
 
+import { MAX_BODY_BYTES } from './resilience.js';
 import { tokenText } from './text.js';
 
 export const THIRD_PARTY_LABEL = 'Third-party data source';
@@ -31,7 +32,6 @@ export const THIRD_PARTY_TIMEOUT_MS = 4000;
 
 const STOCKGUARD = { name: 'StockGuard', url: 'https://stockguard.dev' } as const;
 const PROOF_OF_STOCK = { name: 'Proof of Stock', url: 'https://proofofstock.com' } as const;
-const MAX_BODY_CHARS = 2_000_000;
 const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
 /** StockGuard publishes one board, for Base. */
 const STOCKGUARD_CHAIN_ID = 8453;
@@ -172,11 +172,13 @@ async function getJson(url: string, o: ThirdPartyOptions): Promise<unknown> {
         if (!reader) return res.text();
         const dec = new TextDecoder();
         let text = '';
+        let bytes = 0;
         for (;;) {
           const { done, value } = await reader.read();
           text += dec.decode(value, { stream: !done });
           if (done) return text;
-          if (text.length > MAX_BODY_CHARS) {
+          bytes += value?.byteLength ?? 0;
+          if (bytes > MAX_BODY_BYTES) {
             reader.cancel().catch(() => {});
             controller.abort();
             return null;
@@ -185,7 +187,7 @@ async function getJson(url: string, o: ThirdPartyOptions): Promise<unknown> {
       })(),
       deadline,
     ]);
-    if (typeof body !== 'string' || body.length > MAX_BODY_CHARS) return null;
+    if (typeof body !== 'string' || new TextEncoder().encode(body).length > MAX_BODY_BYTES) return null;
     return JSON.parse(body) as unknown;
   } catch {
     // third-party failure is never the caller's failure: report unavailable
