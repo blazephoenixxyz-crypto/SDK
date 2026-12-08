@@ -3010,6 +3010,19 @@ console.log('thirdParty');
   __resetSecrets();
 }
 {
+  // A URL the SDK refuses (plain http to a remote host) was still configured: its key is remembered
+  // before the refusal, so a later text that prints it is cleaned the same way.
+  // Mutant: urlTransport remembers the URL after the isAllowedRpcUrl check (red: the second row).
+  __resetSecrets();
+  const KEY = 'r3fus3dK3yAbCdEf';
+  let refused: string;
+  try { transportFrom(`http://rpc.example.org/v2/${KEY}`); refused = 'accepted'; }
+  catch (e) { refused = e instanceof BlazeError ? e.code : 'not a BlazeError'; }
+  eq('a plain http RPC URL to a remote host is refused', refused, 'bad_request');
+  eq('... and its key is still taken out by value', scrubUrls(`invalid key ${KEY}`), 'invalid key [redacted]');
+  __resetSecrets();
+}
+{
   // Only pieces of 8 characters or more of a configured URL are remembered: a short query value, path
   // segment or user is not searched for, so it cannot turn every error text of the process into a
   // withheld one or cut "v2" out of every message. Longer pieces (the key) are still taken out.
