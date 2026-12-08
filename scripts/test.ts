@@ -220,6 +220,94 @@ for (const s of ['url: https%3A%2F%2FSECRET%2Fpart@rpc.example/path', 'url: http
   }
 }
 {
+  // An RPC answer is read up to 4,000,000 bytes (the cap of the Hermes plugin and of the API on an
+  // upstream answer), counted as received, then refused: rpc_error, and the key in the URL stays out.
+  // A local node answers eth_chainId (Base) padded with spaces to an exact size; it never sets
+  // content-length, so only the bytes read can count.
+  // Red on 4b47e46 (no cap of the SDK's own: viem 2.55.2, the locked version, refuses only past its
+  // default 10,485,760 bytes, so the 5 MB and the cap+1 answers were read). Mutant: drop the fetchFn
+  // from the http transport (red: the 5 MB, cap+1 and multibyte rows); count chars, not bytes (red:
+  // the multibyte row); `>=` for `>` (red: the at-the-cap row).
+  const CAP = 4_000_000;
+  const { createServer } = await import('node:http');
+  let size = 0, multibyte = false, sent = 0, chars = 0;
+  const srv = createServer((q, r) => {
+    let body = '';
+    q.on('data', (c) => { body += c; });
+    q.on('end', () => {
+      const ask = JSON.parse(body) as { id: number } | { id: number }[];
+      const one = (a: { id: number }) => ({ jsonrpc: '2.0', id: a.id, result: '0x2105' });
+      const out = Array.isArray(ask) ? JSON.stringify(ask.map(one)) : JSON.stringify(one(ask));
+      const json = multibyte ? `${out.slice(0, -1)},"pad":"${'é'.repeat((size - out.length - 9) >> 1)}"}` : out;
+      const padded = json + ' '.repeat(size - new TextEncoder().encode(json).length);
+      r.writeHead(200, { 'content-type': 'application/json' });
+      const bytes = new TextEncoder().encode(padded);
+      sent = bytes.length; chars = padded.length;
+      for (let i = 0; i < bytes.length; i += 65_536) r.write(bytes.subarray(i, i + 65_536));
+      r.end();
+    });
+  });
+  const port = await new Promise<number>((ok) => srv.listen(0, '127.0.0.1', () => ok((srv.address() as { port: number }).port)));
+  const url = `http://127.0.0.1:${port}/v2/SECRETKEY`;
+  const ask = async (n: number, wide = false) => {
+    size = n; multibyte = wide;
+    try { await new RpcRouter({ base: url }, { retries: 0, timeoutMs: 10_000 }).client('base'); return 'read'; }
+    catch (e) {
+      const chain: string[] = [];
+      for (let c: unknown = e; c; c = (c as { cause?: unknown }).cause) chain.push(String((c as Error)?.message ?? c), JSON.stringify(c, Object.getOwnPropertyNames(c as object)) ?? '');
+      const text = chain.join('\n');
+      return `${e instanceof BlazeError ? e.code : 'not a BlazeError'}${text.includes(`over ${CAP} bytes`) ? ', over the cap' : ''}${text.includes('SECRETKEY') ? ', KEY LEAKED' : ''}`;
+    }
+  };
+  eq('an RPC answer of 5 MB is refused: rpc_error, without the key', await ask(5_000_000), 'rpc_error, over the cap');
+  eq('an RPC answer of exactly 4,000,000 bytes is read', await ask(CAP), 'read');
+  eq('an RPC answer of 4,000,001 bytes is refused', await ask(CAP + 1), 'rpc_error, over the cap');
+  eq('a multibyte RPC answer of 4,000,001 bytes (about 2,000,000 chars) is refused', await ask(CAP + 1, true), 'rpc_error, over the cap');
+  eq('... that answer was 4,000,001 bytes and under 2,000,100 chars', [sent, chars < 2_000_100], [CAP + 1, true]);
+  srv.closeAllConnections(); srv.close();
+
+  // The capped fetch keeps the transport's redirect refusal: a node that answers 307 to another host
+  // ends in rpc_error and the other host is never asked (the key in the path would go with the call).
+  // Green on 4b47e46 and e4ca580: the refusal was there; the row pins it through the fetch the cap
+  // adds, which receives viem's fetch options and could drop them. Mutant: cappedFetch calls
+  // `globalThis.fetch(input, { ...init, redirect: 'follow' })` (red: the answer is read, 1 hit).
+  let hit = 0;
+  const target = createServer((q, r) => {
+    hit++;
+    let body = '';
+    q.on('data', (c) => { body += c; });
+    q.on('end', () => {
+      const a = JSON.parse(body || '{"id":1}') as { id: number };
+      r.writeHead(200, { 'content-type': 'application/json' });
+      r.end(JSON.stringify({ jsonrpc: '2.0', id: a.id, result: '0x2105' }));
+    });
+  });
+  const targetPort = await new Promise<number>((ok) => target.listen(0, '127.0.0.1', () => ok((target.address() as { port: number }).port)));
+  const front = createServer((_q, r) => { r.writeHead(307, { location: `http://127.0.0.1:${targetPort}/v2/SECRETKEY` }); r.end(); });
+  const frontPort = await new Promise<number>((ok) => front.listen(0, '127.0.0.1', () => ok((front.address() as { port: number }).port)));
+  let redirected: string;
+  try { await new RpcRouter({ base: `http://127.0.0.1:${frontPort}/v2/SECRETKEY` }, { retries: 0, timeoutMs: 10_000 }).client('base'); redirected = 'read'; }
+  catch (e) { redirected = e instanceof BlazeError ? e.code : 'not a BlazeError'; }
+  eq('an RPC answer that redirects (307) to another host is refused, and that host is never asked', [redirected, hit], ['rpc_error', 0]);
+  front.closeAllConnections(); front.close(); target.closeAllConnections(); target.close();
+
+  // Past the cap the read is cancelled, so the rest of the answer is not left pending on the
+  // connection. fetch is replaced for this one call by an answer that never ends and counts its
+  // cancels. Mutant: drop `await reader.cancel().catch(() => {});` from cappedFetch (red: 0 cancels).
+  const realFetch = globalThis.fetch;
+  let cancelled = 0, pulled = 0;
+  globalThis.fetch = (async () => new Response(new ReadableStream<Uint8Array>({
+    pull(c) { pulled++; c.enqueue(new Uint8Array(65_536).fill(32)); },
+    cancel() { cancelled++; },
+  }), { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch;
+  let endless: string;
+  try {
+    try { await new RpcRouter({ base: url }, { retries: 0, timeoutMs: 10_000 }).client('base'); endless = 'read'; }
+    catch (e) { endless = e instanceof BlazeError ? e.code : 'not a BlazeError'; }
+  } finally { globalThis.fetch = realFetch; }
+  eq('an endless RPC answer is refused past the cap and its read cancelled once', [endless, cancelled, pulled <= Math.ceil(CAP / 65_536) + 2], ['rpc_error', 1, true]);
+}
+{
   const env = { BLAZEPHOENIX_RPC_BASE: 'https://a.example.com, https://b.example.com', BLAZEPHOENIX_RPC_1: 'https://c.example.com' };
   eq('rpcFromEnv per-chain + comma fallback', rpcFromEnv(env), { '1': 'https://c.example.com', '8453': ['https://a.example.com', 'https://b.example.com'] });
   eq('rpcFromEnv single', rpcFromEnv({ BLAZEPHOENIX_RPC_URL: 'https://x.example.com' }), 'https://x.example.com');

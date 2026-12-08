@@ -59,6 +59,35 @@ export function isAllowedRpcUrl(url: string): boolean {
   return false;
 }
 
+/** The most an RPC answer may weigh, in bytes as received (the cap of the Hermes plugin and of the
+ *  API on an upstream answer). */
+const MAX_RPC_ANSWER_BYTES = 4_000_000;
+
+/** fetch for the http transport: the answer is read here, its bytes counted as they arrive, and
+ *  refused past MAX_RPC_ANSWER_BYTES (the read is cancelled, so the connection is released). A
+ *  content-length header is not trusted: only the bytes read count. */
+async function cappedFetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
+  const res = await globalThis.fetch(input, init);
+  if (!res.body) return res;
+  const reader = res.body.getReader();
+  const parts: Uint8Array[] = [];
+  let bytes = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    bytes += value.byteLength;
+    if (bytes > MAX_RPC_ANSWER_BYTES) {
+      await reader.cancel().catch(() => {});
+      throw new Error(`RPC answer over ${MAX_RPC_ANSWER_BYTES} bytes`);
+    }
+    parts.push(value);
+  }
+  const body = new Uint8Array(bytes);
+  let at = 0;
+  for (const p of parts) { body.set(p, at); at += p.byteLength; }
+  return new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers });
+}
+
 function urlTransport(url: string, o: Required<TransportOptions>): Transport {
   rememberSecret(url); // before the check: a refused URL is a configured one too
   if (!isAllowedRpcUrl(url)) {
@@ -67,7 +96,7 @@ function urlTransport(url: string, o: Required<TransportOptions>): Transport {
   const u = url.trim();
   return u.startsWith('ws')
     ? webSocket(u, { timeout: o.timeoutMs, retryCount: o.retries })
-    : http(u, { timeout: o.timeoutMs, retryCount: o.retries, batch: o.batch, fetchOptions: { redirect: 'error' } });
+    : http(u, { timeout: o.timeoutMs, retryCount: o.retries, batch: o.batch, fetchOptions: { redirect: 'error' }, fetchFn: cappedFetch });
 }
 
 /** Keys live in RPC URLs (…/v2/KEY). Never print them. */

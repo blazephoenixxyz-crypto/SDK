@@ -71,6 +71,20 @@
 - The cap counts bytes as received (UTF-8), the unit of the API and the MCP, for these readers and
   for the third-party signals, which counted UTF-16 chars before: a multibyte body now reaches the
   cap sooner (up to half as many chars).
+### RPC answers are capped at 4,000,000 bytes; viem peer floor raised to 2.37.2
+
+- An answer from an `http(s)` RPC URL is refused past 4,000,000 bytes as received (`rpc_error`,
+  `RPC answer over 4000000 bytes`), the cap of the Hermes plugin and of the API on an upstream
+  answer. Before, only viem's own default (10,485,760 bytes, from viem 2.54.0) applied, or none. The
+  read is cancelled at the cap; a content-length header is not trusted. A batched request is one
+  answer, so the cap applies to the whole batch. A `wss://` transport and an EIP-1193 provider are
+  not capped.
+- The timeout of an `http(s)` RPC call (`timeoutMs`) now covers reading the answer, not only
+  receiving its headers: a slow answer under the cap can now end in `rpc_error` by timeout.
+- Peer dependency: `viem` `^2.21.0` → `^2.37.2` (and the dev dependency `^2.19.0` → `^2.37.2`). The
+  cap is passed to viem's `http` transport as `fetchFn`, which that transport reads only from viem
+  2.37.2 (2.36.1 had the option on the RPC client, not on the transport); an older viem would drop
+  the cap without an error.
 
 ### CodeRabbit review fixes: findToken (on-chain index, third-party sources) and crossChainAverage
 
