@@ -46,6 +46,13 @@
   refresh that moves the Quoter under the same version string leaves the depth `not_measured`,
   with the reason, instead of mixing two deployments.
 
+### X-Ray: tier A declares its later-sell horizon
+
+- `TIER_LIMITS.A` (and so `limits` and `text` of every tier A report) now says that the later sell
+  is one point, N blocks on (block B+4+N, N in `conditions.blocksLater`, `XrayInput.N`, default
+  100), and that a tax or limit that turns on by block or time after it, or only in between, is not
+  measured. The measurement is unchanged; `llms.txt` says the same.
+
 ## 1.9.0 — Phoenix Check: execution cross-check; optional third-party signals
 
 - Every quote and swap also reads the Quoter's dry-run of the same request (`previewPlanExact`)

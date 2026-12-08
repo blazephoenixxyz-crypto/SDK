@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runXray } from '../../src/xray/index.js';
 import { measure, instrumentVerdict } from '../../src/xray/measure.js';
-import { toResult, classifyToken, nitroUncovered } from '../../src/xray/tiers.js';
+import { toResult, classifyToken, nitroUncovered, TIER_LIMITS } from '../../src/xray/tiers.js';
 import { fakeNode, TOKEN } from './fake.js';
 
 const IN = { chainId: 8453, token: TOKEN, amountIn: 10n ** 15n, maxTaxBps: 1000 };
@@ -161,4 +161,24 @@ test('[C4] tier A uncovered: b2 on Nitro (42161), [] elsewhere; tier B untouched
 test('[C4-e2e] chain 8453 tier A: uncovered []', async () => {
   const r: any = await runXray(fakeNode({}).transport, IN);
   assert.equal(r.rung, 'A:d4'); assert.deepEqual(r.uncovered, []);
+});
+// Red on 4b47e46 (tier A's limits did not say its later sell is one point, N blocks on: a tax that turns on after it
+// read clean with no limit naming the horizon). Mutant: tiers.ts TIER_LIMITS.A without its later-sell entry (the old
+// text) (red: the `horizon` find is undefined).
+test('[C4-horizon] tier A declares its later-sell horizon (one point, N blocks on) and the report carries that N', async () => {
+  const horizon = (TIER_LIMITS.A as string[]).find((l) => /later sell/.test(l) && /\bN blocks\b/.test(l) && /conditions\.blocksLater/.test(l));
+  assert.ok(horizon, 'a tier A limit names the later-sell horizon');
+  assert.match(horizon!, /one point/);
+  assert.match(horizon!, /after it.*not measured/);
+  for (const N of [1, 7, 100]) {
+    const node = fakeNode({});
+    const r: any = await runXray(node.transport, N === 100 ? IN : { ...IN, N });
+    assert.equal(r.rung, 'A:d4', `N=${N}`);
+    assert.ok(r.limits.includes(horizon) && r.text.includes(horizon), `N=${N}: limit in the fields and the text`);
+    assert.deepEqual([...new Set(r.instruments.map((i: any) => i.conditions.blocksLater))], [N], `N=${N}`);
+    // The one later point is B+4+N: the highest block any simulation overrides (the oracle is the request, not the report).
+    const overridden = node.reqs.filter((q: any) => q.method === 'eth_simulateV1')
+      .flatMap((q: any) => q.params[0].blockStateCalls.map((b: any) => b.blockOverrides?.number)).filter((x: any) => x !== undefined).map(Number);
+    assert.equal(Math.max(...overridden), Number(r.block.number) + 4 + N, `N=${N}`);
+  }
 });
