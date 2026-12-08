@@ -53,6 +53,13 @@
   stopped over an index completed earlier reported `complete: true`, labelled the first candidate
   `most liquid` and left out the coverage warning. `indexStatus` (no run) is unchanged.
 
+### findToken: "most liquid" only when a depth was measured
+
+- `WARNINGS.mostLiquid` ("the most liquid by measured depth") is now given only when the first
+  candidate's depth is `MEASURED`. When no candidate's depth was measured, the new
+  `WARNINGS.depthNotMeasured` takes its place (none is labelled, the order says nothing about
+  liquidity); with no candidate, neither is given.
+
 ## 1.9.0 — Phoenix Check: execution cross-check; optional third-party signals
 
 - Every quote and swap also reads the Quoter's dry-run of the same request (`previewPlanExact`)
