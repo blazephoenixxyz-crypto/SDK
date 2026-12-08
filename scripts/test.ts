@@ -798,6 +798,32 @@ console.log('client · per-client quote cache');
     const qb = await b.blaze.quote(req(5n * 10n ** 17n));
     eq('cache: a quote read on another node never answers', [qb.checks.execution?.verdict, dryRunOn(b.calls)], ['ok', true]);
   }
+  // Isolation: a caller that writes into its Quote (a nested hop, the amount) never reaches the next caller.
+  // Red on 4b47e46 (the cached object itself was returned: the next quote carried the earlier callers' writes).
+  // The miss (q1) and the hit (q2) are both written into; the next hit (q3) must still be the read.
+  // Mutant: `if (hit) return hit;` (red: 'copy: a quote answered from the cache', through q2).
+  // Mutant: `return q;` (red: 'copy: a quote answered from the cache', through q1; and the next check).
+  type Writable = { amountOut: bigint; route: { hops: { expectedOut: bigint }[] } };
+  const scribble = (q: unknown) => { const w = q as Writable; w.amountOut = 1n; w.route.hops[0]!.expectedOut = 2n; w.route.hops.push({ ...w.route.hops[0]! }); };
+  const reads = (calls: { fn?: string }[]) => calls.filter((c) => c.fn === 'previewPlan').length;
+  {
+    const a = mk({}, { cacheTtlMs: 60_000 });
+    const q1 = await a.blaze.quote(req(4n * 10n ** 17n));
+    const want = [q1.amountOut, q1.route.hops.length, q1.route.hops[0]!.expectedOut];
+    const before = reads(a.calls);
+    scribble(q1);
+    const q2 = await a.blaze.quote(req(4n * 10n ** 17n));
+    scribble(q2);
+    const q3 = await a.blaze.quote(req(4n * 10n ** 17n));
+    eq('copy: a quote answered from the cache', [q3.amountOut, q3.route.hops.length, q3.route.hops[0]!.expectedOut, reads(a.calls) - before, q3 !== q2], [...want, 0, true]);
+  }
+  {
+    const a = mk({}, { cacheTtlMs: 0 });
+    const [q1, q2] = await Promise.all([a.blaze.quote(req(3n * 10n ** 17n)), a.blaze.quote(req(3n * 10n ** 17n))]);
+    const want = [q2.amountOut, q2.route.hops.length, q2.route.hops[0]!.expectedOut];
+    scribble(q1);
+    eq('copy: two callers sharing one read', [q1 !== q2, reads(a.calls), q2.amountOut, q2.route.hops.length, q2.route.hops[0]!.expectedOut], [true, 1, ...want]);
+  }
 }
 
 // ── client on a 1.x deployment (mock node) ───────────────────────────────────

@@ -11,6 +11,13 @@
   ladder needs it from the first); one when `decimals()` fails and the direct route touches no other
   token. The bound stays at most 4.
 
+### quote: every call returns its own copy
+
+- `quote` returned the cached `Quote` object itself, on a cache hit and to every caller sharing
+  one in-flight read: a caller that wrote into it (a hop, `amountOut`) changed the next quote of
+  another caller for up to `cacheTtlMs`. Every call now returns its own copy (`structuredClone`),
+  as it did before the copy was dropped in an unrelated change.
+
 ### CodeRabbit review fixes: findToken (on-chain index, third-party sources) and crossChainAverage
 
 - `Discovery.target.confirmationsKnown` (new, optional): `indexStatus` now reports the confirmation
