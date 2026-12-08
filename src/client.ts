@@ -431,8 +431,9 @@ export class BlazePhoenix {
     const cacheable = this.cacheTtlMs > 0 && req.blockNumber === undefined;
     if (cacheable) {
       const hit = this.memo.get(key, this.cacheTtlMs) as Quote | undefined;
-      if (hit) return hit;
+      if (hit) return structuredClone(hit);
     }
+    // Every caller gets its own copy: the cached object, shared with the in-flight callers, never leaves.
     const q = await this.memo.singleflight(key, async () => {
       // Both reads at one block: the given one, else the head read once. No head, no check: fail closed.
       let at = req.blockNumber;
@@ -446,7 +447,7 @@ export class BlazePhoenix {
       return this.buildQuote(ctx, tIn, tOut, amountIn, pv, fb, req.blockNumber, reading(x, pv.route));
     });
     if (cacheable) this.memo.put(key, q);
-    return q;
+    return structuredClone(q);
   }
 
   /** One Multicall3.aggregate3 eth_call (every inner call allowFailure), at one block named by
