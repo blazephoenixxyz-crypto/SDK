@@ -11,6 +11,14 @@
   ladder needs it from the first); one when `decimals()` fails and the direct route touches no other
   token. The bound stays at most 4.
 
+### usdValue: a leg the Router would not execute, or off its tokens, is not measured
+
+- A via leg whose `previewPlan` answers `canExecute: false`, or whose route does not run from the
+  leg's `tokenIn` to its `tokenOut` through chained hops, is now `'not measured'` with its reason;
+  before, its `netOut` was measured and could set `usdValue` (the minimum over the vias).
+- `UsdLegReading.canExecute` (new, optional): `usdFromVias` refuses a leg with `canExecute: false`;
+  readings without the field are measured as before.
+
 ### CodeRabbit review fixes: findToken (on-chain index, third-party sources) and crossChainAverage
 
 - `Discovery.target.confirmationsKnown` (new, optional): `indexStatus` now reports the confirmation
