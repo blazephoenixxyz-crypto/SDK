@@ -470,6 +470,7 @@ function sizeOf(base: bigint | string | undefined, whole: string | undefined, wh
 
 /** Whole tokens → base units with `decimals`; null when the string has more fraction digits than the token. */
 export function wholeToBase(whole: string, decimals: number): bigint | null {
+  if (typeof whole !== 'string' || !DECIMAL.test(whole)) throw new BlazeError('bad_request', 'whole: a decimal string of whole tokens, like "1" or "0.5"');
   const [i, f = ''] = whole.split('.');
   const frac = f.replace(/0+$/, '');
   if (frac.length > decimals) return null;

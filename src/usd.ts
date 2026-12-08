@@ -324,6 +324,8 @@ function referenceOf(r: UsdReadings): UsdReference {
 
 export function usdFromVias(r: UsdReadings): UsdValue {
   checkAmount(r.amountIn);
+  const d = r.tokenDecimals;
+  if (d !== null && (!Number.isInteger(d) || d < 0 || d > 255)) throw new BlazeError('bad_request', 'tokenDecimals: an integer 0..255, or null');
   const identity = same(r.token, r.dollarToken);
   const vias: UsdVia[] = identity
     ? [{ path: [r.dollarToken], status: 'identity', usd: r.amountIn, legs: [] }]

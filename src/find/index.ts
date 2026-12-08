@@ -224,6 +224,7 @@ export function impactBps(out0: bigint, amt0: bigint, out: bigint, amt: bigint):
 
 /** The largest rung within the threshold with every smaller rung within it too. */
 export function reach(rungs: readonly DepthRung[], thresholdBps: number): DepthReach | null {
+  if (typeof thresholdBps !== 'number' || !Number.isFinite(thresholdBps)) throw new BlazeError('bad_request', 'thresholdBps: a finite number');
   let best: DepthReach | null = null;
   for (const r of rungs) {
     if (r.amountIn === 0n && best === null) continue;

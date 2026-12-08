@@ -3148,5 +3148,34 @@ console.log('thirdParty');
   }
 }
 
+{
+  // Exported helpers refuse input outside their type instead of reading it as something else.
+  const { fromBaseUnits } = await import('../src/erc20.js');
+  const { reach } = await import('../src/find/index.js');
+  const { buildIndex } = await import('../src/find/onchain/index.js');
+  const rejects = async (name: string, fn: () => unknown, re: RegExp) => {
+    try { await fn(); check(name, false, 'did not throw'); } catch (e) { check(name, !(e instanceof BlazeError) && re.test((e as Error).message), (e as Error).message); }
+  };
+  // Red on 4b47e46 ('1.5.2' gave 1.5e18, '' gave 0, '-1' gave -1e18). Mutant: drop the DECIMAL guard in wholeToBase (red: the three rows).
+  for (const w of ['1.5.2', '', '-1', '1.', ' 1']) await throwsCode(`wholeToBase refuses "${w}"`, () => wholeToBase(w, 18), 'bad_request');
+  eq('wholeToBase reads "0" and "1.5" (the edge stays open)', [wholeToBase('0', 18), wholeToBase('1.5', 18), wholeToBase('1.5', 0)], [0n, 1_500_000_000_000_000_000n, null]);
+  // Red on 4b47e46 ('' read 0, '0x10' read 16). Mutant: drop the integer-string guard in fromBaseUnits (red: '' and '0x10').
+  for (const v of ['', '0x10', '1.5', '1e3']) await rejects(`fromBaseUnits refuses "${v}"`, () => fromBaseUnits(v, 6), /invalid base units/);
+  eq('fromBaseUnits reads "-1500000" and "0"', [fromBaseUnits('-1500000', 6), fromBaseUnits('0', 6)], ['-1.5', '0']);
+  // Red on 4b47e46 (NaN or undefined took every rung: no limit). Mutant: drop the Number.isFinite guard in reach (red: the three rows).
+  const rungs = [{ amountIn: 1n, usdOut: 1n, usdSize: 1, impactBps: 0 }, { amountIn: 2n, usdOut: 2n, usdSize: 2, impactBps: 500 }] as never;
+  for (const t of [NaN, undefined, Infinity]) await throwsCode(`reach refuses threshold ${t}`, () => reach(rungs, t as never), 'bad_request');
+  eq('reach: threshold 499 / 500 (±1 at the rung)', [reach(rungs, 499)?.amountIn, reach(rungs, 500)?.amountIn], [1n, 2n]);
+  // Red on 4b47e46 ([8453] ran as another lock key and store file). Mutant: drop the chainId guard in run (red: every row).
+  const untouched = { load: async () => { throw new Error('store touched'); } } as never;
+  for (const id of [[8453], '8453', 0, -1, 1.5, NaN]) await rejects(`buildIndex refuses chainId ${JSON.stringify(id)}`, () => buildIndex({ chainId: id as never, store: untouched } as never), /chainId/);
+  try { await buildIndex({ chainId: 1, store: untouched } as never); check('buildIndex: chainId 1 passes the guard', false, 'did not throw'); }
+  catch (e) { check('buildIndex: chainId 1 passes the guard (fails later, not on chainId)', !/^chainId/.test((e as Error).message), (e as Error).message); }
+  // Red on 4b47e46 ('18' in the identity path read 10^1818). Mutant: drop the tokenDecimals guard in usdFromVias (red: the four rows).
+  const id = { chainId: 8453, version: '1.0.0', dollarToken: USDC, dollarDecimals: 6, token: USDC, amountIn: 10_000_000n, tokenDecimals: 6, blockNumber: 1n, vias: [], rpcRequests: 1 } as UsdReadings;
+  for (const d of ['18', -1, 256, 6.5]) await throwsCode(`usdFromVias refuses tokenDecimals ${JSON.stringify(d)}`, () => usdFromVias({ ...id, tokenDecimals: d as never }), 'bad_request');
+  eq('usdFromVias: tokenDecimals 0, 255 and null are read', [0, 255, null].map((d) => usdFromVias({ ...id, tokenDecimals: d }).usdValue), [10_000_000n, 10_000_000n, 10_000_000n]);
+}
+
 console.log(`\n${failed === 0 ? '✅' : '❌'} ${passed} passed, ${failed} failed\n`);
 if (failed > 0) process.exit(1);

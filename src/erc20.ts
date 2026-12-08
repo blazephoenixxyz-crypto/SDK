@@ -140,6 +140,7 @@ export function fromBaseUnits(v: bigint | string, decimals: number, maxDp?: numb
   if (!Number.isInteger(decimals) || decimals < 0 || decimals > 77) {
     throw new Error(`invalid decimals: ${decimals}`);
   }
+  if (typeof v !== 'bigint' && !(typeof v === 'string' && /^-?[0-9]+$/.test(v))) throw new Error(`invalid base units: ${String(v).slice(0, 80)}`);
   const n = typeof v === 'bigint' ? v : BigInt(v);
   const neg = n < 0n;
   const abs = neg ? -n : n;
