@@ -219,6 +219,53 @@ for (const s of ['url: https%3A%2F%2FSECRET%2Fpart@rpc.example/path', 'url: http
   }
 }
 {
+  // An RPC answer is read up to 4,000,000 bytes (the cap of the Hermes plugin and of the API on an
+  // upstream answer), counted as received, then refused: rpc_error, and the key in the URL stays out.
+  // A local node answers eth_chainId (Base) padded with spaces to an exact size; it never sets
+  // content-length, so only the bytes read can count.
+  // Red on 4b47e46 (no cap of the SDK's own: viem 2.55.2, the locked version, refuses only past its
+  // default 10,485,760 bytes, so the 5 MB and the cap+1 answers were read). Mutant: drop the fetchFn
+  // from the http transport (red: the 5 MB, cap+1 and multibyte rows); count chars, not bytes (red:
+  // the multibyte row); `>=` for `>` (red: the at-the-cap row).
+  const CAP = 4_000_000;
+  const { createServer } = await import('node:http');
+  let size = 0, multibyte = false, sent = 0, chars = 0;
+  const srv = createServer((q, r) => {
+    let body = '';
+    q.on('data', (c) => { body += c; });
+    q.on('end', () => {
+      const ask = JSON.parse(body) as { id: number } | { id: number }[];
+      const one = (a: { id: number }) => ({ jsonrpc: '2.0', id: a.id, result: '0x2105' });
+      const out = Array.isArray(ask) ? JSON.stringify(ask.map(one)) : JSON.stringify(one(ask));
+      const json = multibyte ? `${out.slice(0, -1)},"pad":"${'é'.repeat((size - out.length - 9) >> 1)}"}` : out;
+      const padded = json + ' '.repeat(size - new TextEncoder().encode(json).length);
+      r.writeHead(200, { 'content-type': 'application/json' });
+      const bytes = new TextEncoder().encode(padded);
+      sent = bytes.length; chars = padded.length;
+      for (let i = 0; i < bytes.length; i += 65_536) r.write(bytes.subarray(i, i + 65_536));
+      r.end();
+    });
+  });
+  const port = await new Promise<number>((ok) => srv.listen(0, '127.0.0.1', () => ok((srv.address() as { port: number }).port)));
+  const url = `http://127.0.0.1:${port}/v2/SECRETKEY`;
+  const ask = async (n: number, wide = false) => {
+    size = n; multibyte = wide;
+    try { await new RpcRouter({ base: url }, { retries: 0, timeoutMs: 10_000 }).client('base'); return 'read'; }
+    catch (e) {
+      const chain: string[] = [];
+      for (let c: unknown = e; c; c = (c as { cause?: unknown }).cause) chain.push(String((c as Error)?.message ?? c), JSON.stringify(c, Object.getOwnPropertyNames(c as object)) ?? '');
+      const text = chain.join('\n');
+      return `${e instanceof BlazeError ? e.code : 'not a BlazeError'}${text.includes(`over ${CAP} bytes`) ? ', over the cap' : ''}${text.includes('SECRETKEY') ? ', KEY LEAKED' : ''}`;
+    }
+  };
+  eq('an RPC answer of 5 MB is refused: rpc_error, without the key', await ask(5_000_000), 'rpc_error, over the cap');
+  eq('an RPC answer of exactly 4,000,000 bytes is read', await ask(CAP), 'read');
+  eq('an RPC answer of 4,000,001 bytes is refused', await ask(CAP + 1), 'rpc_error, over the cap');
+  eq('a multibyte RPC answer of 4,000,001 bytes (about 2,000,000 chars) is refused', await ask(CAP + 1, true), 'rpc_error, over the cap');
+  eq('... that answer was 4,000,001 bytes and under 2,000,100 chars', [sent, chars < 2_000_100], [CAP + 1, true]);
+  srv.closeAllConnections(); srv.close();
+}
+{
   const env = { BLAZEPHOENIX_RPC_BASE: 'https://a.example.com, https://b.example.com', BLAZEPHOENIX_RPC_1: 'https://c.example.com' };
   eq('rpcFromEnv per-chain + comma fallback', rpcFromEnv(env), { '1': 'https://c.example.com', '8453': ['https://a.example.com', 'https://b.example.com'] });
   eq('rpcFromEnv single', rpcFromEnv({ BLAZEPHOENIX_RPC_URL: 'https://x.example.com' }), 'https://x.example.com');
