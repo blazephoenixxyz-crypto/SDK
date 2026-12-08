@@ -402,6 +402,8 @@ const USDC = CHAINS[8453].usdc;
 const ME = '0x1111111111111111111111111111111111111111' as Address;
 const EVIL = '0x9999999999999999999999999999999999999999' as Address;
 const POOL = '0xd0b53D9277642d899DF5C87A3966A349A798F224' as Address;
+// buildSwap takes an absolute deadline only within the next hour: one read of the real clock, ~50 min of margin.
+const SWAP_DL = BigInt(Math.floor(Date.now() / 1000) + 3_000);
 const V1 = EMBEDDED_DEPLOYMENTS.versions.find((v) => v.version === '1.0.0')!.chains[8453]!;
 
 function mkRoute(tIn: Address, tOut: Address, amountIn: bigint, out: bigint): Route {
@@ -698,7 +700,7 @@ console.log('client · execution check');
 {
   const mk = (x: Partial<MockOpts>) => new BlazePhoenix({ rpc: { base: mockProvider(x).provider }, registry: { mode: 'embedded' }, cacheTtlMs: 0 });
   const REQ = { chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 10n ** 18n } as const;
-  const SW = { ...REQ, recipient: ME, deadline: 2_000_000_000n } as const;
+  const SW = { ...REQ, recipient: ME, deadline: SWAP_DL } as const;
   // Thin concentrated venue: the dry-run pays 1.8x the preview gross (5.4e9), net 5_384_880_000; gap -4444 bps.
   const thin = (a: bigint) => (a * 3_000n / 10n ** 12n) * 18n / 10n;
   const qa = await mk({ exactFor: thin }).quote(REQ);
@@ -814,11 +816,11 @@ console.log('client · 1.x');
   eq('quote: checks ok', q.checks.verdict, 'ok');
   check('quote: node asked for its chain id first', calls[0]?.method === 'eth_chainId');
 
-  const plan = await blaze.buildSwap({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 10n ** 18n, recipient: ME, from: ME, deadline: 2_000_000_000n });
+  const plan = await blaze.buildSwap({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 10n ** 18n, recipient: ME, from: ME, deadline: SWAP_DL });
   const dd = decodeSwapExactIn(plan.tx.data);
   eq('1.x buildSwap: encoded locally, swapExactIn to the 1.x Router', [plan.encodedBy, plan.entry, plan.tx.to], ['sdk', 'swapExactIn', V1.router]);
   eq('1.x buildSwap: minOut = netOut − 0.5% (default)', dd.userMinOut, minOutFor(plan.quote.amountOut, 50, plan.quote.preview.effectiveMinOut));
-  eq('1.x buildSwap: recipient + deadline', [dd.recipient, dd.deadline], [ME, 2_000_000_000n]);
+  eq('1.x buildSwap: recipient + deadline', [dd.recipient, dd.deadline], [ME, SWAP_DL]);
   check('1.x buildSwap: approval step (allowance 0)', plan.approval?.spender === V1.router && plan.approval.current === 0n && plan.steps.length === 2);
 
   // Base Builder Code (ERC-8021): appended to the swap on Base, after the ABI payload, and only there.
@@ -827,7 +829,7 @@ console.log('client · 1.x');
   eq('builder code: suffix = ERC-8021 schema 0 of bc_rr7fua1b', BASE_BUILDER_SUFFIX, `0x${ascii}0b00${'8021'.repeat(8)}`);
   const { provider: offP } = mockProvider();
   const off = await new BlazePhoenix({ rpc: { base: offP }, registry: { mode: 'embedded' }, cacheTtlMs: 0, attribution: false })
-    .buildSwap({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 10n ** 18n, recipient: ME, from: ME, deadline: 2_000_000_000n });
+    .buildSwap({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 10n ** 18n, recipient: ME, from: ME, deadline: SWAP_DL });
   check('builder code: Base swap = the plain swap + the suffix (default on)',
     plan.tx.data === `${off.tx.data}${BASE_BUILDER_SUFFIX.slice(2)}` && !off.tx.data.endsWith(BASE_BUILDER_SUFFIX.slice(2)));
   check('builder code: the approve step carries no suffix', !plan.approval!.tx.data.endsWith(BASE_BUILDER_SUFFIX.slice(2)));
@@ -835,8 +837,8 @@ console.log('client · 1.x');
     const arbDep = EMBEDDED_DEPLOYMENTS.versions.find((v) => v.version === '1.0.0')!.chains[42161]!;
     const { provider: arbP } = mockProvider({ chainId: 42161, quoter: arbDep.quoter, router: arbDep.router });
     const arb = await new BlazePhoenix({ rpc: { arbitrum: arbP }, registry: { mode: 'embedded' }, cacheTtlMs: 0 })
-      .buildSwap({ chain: 42161, tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 10n ** 18n, recipient: ME, deadline: 2_000_000_000n });
-    check('builder code: no suffix off Base', !arb.tx.data.endsWith(BASE_BUILDER_SUFFIX.slice(2)) && decodeSwapExactIn(arb.tx.data).deadline === 2_000_000_000n);
+      .buildSwap({ chain: 42161, tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 10n ** 18n, recipient: ME, deadline: SWAP_DL });
+    check('builder code: no suffix off Base', !arb.tx.data.endsWith(BASE_BUILDER_SUFFIX.slice(2)) && decodeSwapExactIn(arb.tx.data).deadline === SWAP_DL);
   }
 
   const { provider: exactProvider } = mockProvider({ exactFor: () => 3_900_000_000n });
@@ -990,7 +992,7 @@ console.log('client · 2.x');
   const override = { base: { router: R, quoter: Q, hub: '0x00000000000000000000000000000000000000a1' as Address, solver: '0x00000000000000000000000000000000000000a2' as Address, version: '2.0.0' } };
   const { provider, calls } = mockProvider({ quoter: Q, router: R, version: '2.0.0' });
   const blaze = new BlazePhoenix({ rpc: { base: provider }, contracts: override, registry: { mode: 'embedded' } });
-  const plan = await blaze.buildSwap({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 10n ** 18n, recipient: ME, deadline: 2_000_000_000n, slippageBps: 30 });
+  const plan = await blaze.buildSwap({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 10n ** 18n, recipient: ME, deadline: SWAP_DL, slippageBps: 30 });
   eq('2.x buildSwap: the Quoter encoded it (previewAndEncode), SDK verified', [plan.encodedBy, plan.entry, plan.tx.to], ['quoter', 'swapExactIn', R]);
   check('2.x buildSwap: one previewAndEncode + its dry-run', calls.filter((c) => c.fn?.startsWith('preview')).length === 2 && calls.some((c) => c.fn === 'previewAndEncode') && calls.some((c) => c.fn === 'previewPlanExact'));
   eq('2.x buildSwap: minimum tightened to 30 bps', decodeSwapExactIn(plan.tx.data).userMinOut, minOutFor(plan.quote.amountOut, 30, plan.quote.preview.effectiveMinOut));
@@ -1290,7 +1292,7 @@ console.log('client · decimals');
 
   o.decimals = 6;
   const before = reads();
-  const plan = await blaze.buildSwap({ chain: 'base', tokenIn: USDC, tokenOut: 'WETH', amount: '1', recipient: ME, from: ME, deadline: 2_000_000_000n });
+  const plan = await blaze.buildSwap({ chain: 'base', tokenIn: USDC, tokenOut: 'WETH', amount: '1', recipient: ME, from: ME, deadline: SWAP_DL });
   eq('buildSwap after the change: quote and calldata carry 1e6, not 1e18',
     [plan.quote.amountIn, decodeSwapExactIn(plan.tx.data).amountIn], [10n ** 6n, 10n ** 6n]);
   check('buildSwap read decimals() on the node for this request', reads() > before);
@@ -1896,7 +1898,7 @@ for (const leak of LEAKS) {
 // (red: quote resolves, unpinned) and in buildSwap (red: buildSwap resolves, unpinned).
 {
   const REQ = { chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 10n ** 18n } as const;
-  const SW = { ...REQ, recipient: ME, deadline: 2_000_000_000n } as const;
+  const SW = { ...REQ, recipient: ME, deadline: SWAP_DL } as const;
   const headDown = (opts: Record<string, unknown> = {}) => {
     const m = mockProvider();
     const node = faultyNode(m.provider, (method) => method === 'eth_blockNumber', LEAKS[0]);
@@ -2054,6 +2056,39 @@ for (const leak of LEAKS) {
     }
     const q = await blaze.quote({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 2 ** 53 - 1 as never });
     eq('a safe integer number amountIn still quotes, exactly (control)', q.amountIn, 2n ** 53n - 1n);
+  }
+  // The zero address passes HEX_ADDR: a swap to it burns the output. The API refuses it (bad_recipient).
+  // Red on 4b47e46 (buildSwap encoded recipient 0x0). Mutant: drop the zero-address check in buildSwap (red: the 0x0 line).
+  {
+    const ZERO = '0x0000000000000000000000000000000000000000', ONE = '0x0000000000000000000000000000000000000001';
+    await throwsCode(`buildSwap(recipient ${ZERO}) → bad_request`,
+      () => blaze.buildSwap({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 1n, recipient: ZERO }), 'bad_request');
+    const p = await blaze.buildSwap({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 1n, recipient: ONE as Address });
+    eq('buildSwap(recipient 0x…01) still builds (boundary control)', decodeSwapExactIn(p.tx.data).recipient, ONE);
+  }
+  // An absolute `deadline` was encoded as given: in the past, 0n or years ahead (a signed swap that stays
+  // executable). Same window as the Hermes verifier, with checkDeadlineSec's ceiling: now < deadline <= now + 3600.
+  // The clock is pinned (with a .500 ms part, so the SDK must floor) so the boundaries do not drift.
+  // Red on 4b47e46 (now + 3601, now and 0n built). Mutants: ceiling now + 3600n → now + 3601n (red: now + 3601);
+  // floor `<= now` → `< now` (red: now); drop the typeof bigint check (red: the in-window number and string).
+  {
+    const realNow = Date.now;
+    const NOW = 1_800_000_000n;
+    Date.now = () => Number(NOW) * 1000 + 500;
+    try {
+      const sw = (deadline: unknown) =>
+        blaze.buildSwap({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 1n, recipient: EVIL, deadline: deadline as never });
+      for (const [label, d] of [['now + 3601', NOW + 3_601n], ['now', NOW], ['now - 1', NOW - 1n], ['0n', 0n],
+        ['2^256 - 1', 2n ** 256n - 1n], ['an in-window number', Number(NOW) + 600], ['an in-window string', String(NOW + 600n)]] as [string, unknown][]) {
+        await throwsCode(`buildSwap(deadline ${label}) → bad_request`, () => sw(d), 'bad_request');
+      }
+      for (const [label, d] of [['now + 1', NOW + 1n], ['now + 3600', NOW + 3_600n]] as [string, bigint][]) {
+        const p = await sw(d);
+        eq(`buildSwap(deadline ${label}) builds with that deadline (boundary control)`, [p.deadline, decodeSwapExactIn(p.tx.data).deadline], [d, d]);
+      }
+      const p = await sw(undefined);
+      eq('buildSwap(no deadline) → now + the default 120 s (control)', p.deadline, NOW + 120n);
+    } finally { Date.now = realNow; }
   }
 }
 // 4731 — decodeRevertData reports a `code` only for an enumerated protocol error or a Panic.
