@@ -11,6 +11,14 @@
   ladder needs it from the first); one when `decimals()` fails and the direct route touches no other
   token. The bound stays at most 4.
 
+### verifySwapExactIn and phoenixCheck fail closed on malformed input
+
+- `verifySwapExactIn` refuses (`calldata_mismatch`) when `minOutAtLeast` is missing or not a bigint.
+  `bigint < undefined` is false, so bytes with a 1 wei minimum verified when the floor was absent.
+- `phoenixCheck` blocks unless `canExecute === true` (verdict and `priceImpact.verdict`): a caller-built
+  Preview with `canExecute: 'false'` or `1` was truthy and came back `ok`. The execution check's
+  reverted-dry-run branch reads it the same way (`blocked`, not `danger`).
+
 ### CodeRabbit review fixes: findToken (on-chain index, third-party sources) and crossChainAverage
 
 - `Discovery.target.confirmationsKnown` (new, optional): `indexStatus` now reports the confirmation
