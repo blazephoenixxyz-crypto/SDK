@@ -11,6 +11,14 @@
   ladder needs it from the first); one when `decimals()` fails and the direct route touches no other
   token. The bound stays at most 4.
 
+### Exported helpers refuse input outside their type
+
+- `wholeToBase` refuses a string that is not a decimal (`'1.5.2'`, `''`, `'-1'`) with `bad_request`;
+  `fromBaseUnits` refuses a string that is not an integer (`''`, `'0x10'`) with `invalid base units`.
+- `reach` refuses a threshold that is not a finite number (`bad_request`): NaN took every rung.
+- `buildIndex` / `updateIndex` refuse a `chainId` that is not a positive integer, before any lock or store read.
+- `usdFromVias` refuses `tokenDecimals` that is not an integer 0..255 or null (`bad_request`).
+
 ### CodeRabbit review fixes: findToken (on-chain index, third-party sources) and crossChainAverage
 
 - `Discovery.target.confirmationsKnown` (new, optional): `indexStatus` now reports the confirmation

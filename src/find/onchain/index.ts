@@ -182,6 +182,8 @@ async function inParallel<T>(items: readonly T[], n: number, f: (x: T) => Promis
 }
 
 async function run(o: IndexOptions, layer2: boolean): Promise<Discovery> {
+  // Before the lock: [8453] or "8453" would be another lock key for the same store file.
+  if (!Number.isSafeInteger(o.chainId) || o.chainId <= 0) throw new Error(`chainId: a positive integer, got ${JSON.stringify(o.chainId)}`);
   const store = o.store ?? defaultStore;
   return exclusive(store, o.chainId, async () => {
     const hub = o.hub ?? liveHub(o.chainId);
