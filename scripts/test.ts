@@ -3438,6 +3438,35 @@ console.log('thirdParty');
   __resetSecrets();
 }
 {
+  // Same class, one producer: BlazeError took remembered values out of its message but did not run
+  // the URL scrub, and two client sites put a transport error's first line in that message
+  // (readError, simulate). A URL under a remembered prefix there printed its key.
+  // The constructor now runs scrubUrls (URL scrub, then remembered values). Red on 1e0783c (every row).
+  // Mutant: constructor back to redactKnown(message) (red: every row).
+  __resetSecrets();
+  rememberSecret('https://rpc.example.org');
+  const KEY = 'PRIVATEKEY123';
+  const line = `fetch failed: https://rpc.example.org/v2/${KEY}`;
+  const leaks = (s: string) => s.toLowerCase().includes(KEY.toLowerCase());
+  const direct = new BlazeError('rpc_error', `simulation: your RPC failed (${line})`);
+  check('BlazeError: a URL under a remembered prefix leaves no key in the message', !leaks(direct.message), direct.message);
+  const viaRead = (new BlazePhoenix({ rpc: mockProvider({}).provider, registry: { mode: 'embedded' } }) as unknown as
+    { readError(e: unknown, what: string): BlazeError }).readError(new Error(`${line}\nmore`), 'quote');
+  check('... nor through the client read-error path (rpc_error)', viaRead.code === 'rpc_error' && !leaks(viaRead.message), viaRead.message);
+  // viem rewrites a provider's error text, so the swap eth_call throws the raw transport error here.
+  const bs = new BlazePhoenix({ rpc: mockProvider({ allowance: 10n ** 30n }).provider, registry: { mode: 'embedded' } });
+  const ps = await bs.buildSwap({ tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 10n ** 18n, recipient: ME, from: ME });
+  const rr = (bs as unknown as { rpc: { client(id: number): Promise<object> } }).rpc;
+  const real = rr.client.bind(rr);
+  rr.client = async (id: number) => new Proxy(await real(id), {
+    get: (t, p) => p === 'call' ? async () => { throw new Error(`${line}\nmore`); } : Reflect.get(t, p),
+  });
+  const simOut = await bs.simulate(ps, ME).then(
+    (r) => `ok:${r.ok} ${r.error?.reason ?? ''}`, (e: unknown) => `${(e as BlazeError)?.code}: ${(e as Error)?.message}`);
+  check('... nor through simulate (transport failure)', simOut.startsWith('rpc_error: simulation: ') && !leaks(simOut), simOut);
+  __resetSecrets();
+}
+{
   // The vectors shared with the Hermes plugin and the MCP server (same bytes, same sha256), redact layer:
   // every expected answer, null where the text is withheld. The seal layer answers a question the SDK
   // does not ask (sealing whole answers), so its cases are counted, not run.

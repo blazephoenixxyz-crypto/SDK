@@ -65,6 +65,7 @@
 - `scrubUrls` cuts every URL to its host first and takes the remembered values out after. In the
   other order a remembered URL that is a prefix of the quoted one (`https://rpc.example.org` against
   `https://rpc.example.org/v2/KEY`) left `[redacted]/v2/KEY`, which no longer reads as a URL.
+- `BlazeError` runs `scrubUrls` on its message (it ran only the remembered values), so a transport error's first line quoted by `rpc_error` (read errors, `simulate`) no longer prints a key under a remembered prefix.
 ### Remote JSON bodies are capped
 
 - The deployment registry document and the findToken third-party sources (CoinGecko, Dexscreener)
