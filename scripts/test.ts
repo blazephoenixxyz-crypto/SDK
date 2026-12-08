@@ -3467,6 +3467,34 @@ console.log('thirdParty');
   __resetSecrets();
 }
 {
+  // Same class, the other producer: untrustedText cleaned node and token text (control characters,
+  // length) but ran no URL scrub, and simulate's ok:false reason and a decoded Error(string) reason
+  // carry it to the caller. A URL under a remembered prefix there printed its key.
+  // untrustedText now runs scrubUrls first. Red on 0b6c703 (every row).
+  // Mutant: drop scrubUrls from untrustedText (red: every row).
+  __resetSecrets();
+  rememberSecret('https://rpc.example.org');
+  const KEY = 'PRIVATEKEY123';
+  const line = `execution reverted: see https://rpc.example.org/v2/${KEY}`;
+  const leaks = (s: string) => s.toLowerCase().includes(KEY.toLowerCase());
+  const ut = untrustedText(line);
+  check('untrustedText: a URL under a remembered prefix leaves no key', !leaks(ut), ut);
+  const er = decodeRevertData(encodeErrorResult({
+    abi: [{ type: 'error', name: 'Error', inputs: [{ name: 'message', type: 'string' }] }], errorName: 'Error', args: [line] }));
+  check('... nor through a decoded Error(string) reason', er?.name === 'Error' && !leaks(String(er?.reason)), String(er?.reason));
+  const bs = new BlazePhoenix({ rpc: mockProvider({ allowance: 10n ** 30n }).provider, registry: { mode: 'embedded' } });
+  const ps = await bs.buildSwap({ tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 10n ** 18n, recipient: ME, from: ME });
+  const rr = (bs as unknown as { rpc: { client(id: number): Promise<object> } }).rpc;
+  const real = rr.client.bind(rr);
+  rr.client = async (id: number) => new Proxy(await real(id), {
+    get: (t, p) => p === 'call' ? async () => { throw new Error(`${line}\nmore`); } : Reflect.get(t, p),
+  });
+  const sim = await bs.simulate(ps, ME);
+  const reason = String(sim.error?.reason);
+  check('... nor through simulate (ok:false reason, not a transport error)', sim.ok === false && sim.error?.name === 'revert' && !leaks(reason), reason);
+  __resetSecrets();
+}
+{
   // The vectors shared with the Hermes plugin and the MCP server (same bytes, same sha256), redact layer:
   // every expected answer, null where the text is withheld. The seal layer answers a question the SDK
   // does not ask (sealing whole answers), so its cases are counted, not run.
