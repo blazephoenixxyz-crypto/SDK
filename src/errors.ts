@@ -9,6 +9,7 @@ import { decodeErrorResult } from 'viem';
 import { BLAZE_ERRORS_ABI } from './abis.generated.js';
 import type { DecodedError, Hex } from './types.js';
 import { scrubUrls } from './rpc.js';
+import { redactKnown } from './redact.js';
 
 /** A copy of an error chain that keeps names and messages but no URL in any of them:
  *  transport errors quote the URL they called (key and all) in message, details and url fields. */
@@ -50,7 +51,7 @@ export class BlazeError extends Error {
   readonly details?: Record<string, unknown>;
   readonly revert?: DecodedError;
   constructor(code: BlazeErrorCode, message: string, opts: { details?: Record<string, unknown>; revert?: DecodedError; cause?: unknown } = {}) {
-    super(message, opts.cause !== undefined ? { cause: scrubCause(opts.cause) } : undefined);
+    super(redactKnown(message), opts.cause !== undefined ? { cause: scrubCause(opts.cause) } : undefined);
     this.name = 'BlazeError';
     this.code = code;
     this.details = opts.details;

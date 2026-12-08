@@ -51,6 +51,17 @@
 - `reach` refuses a threshold that is not a finite number (`bad_request`): NaN took every rung.
 - `buildIndex` / `updateIndex` refuse a `chainId` that is not a positive integer, before any lock or store read.
 - `usdFromVias` refuses `tokenDecimals` that is not an integer 0..255 or null (`bad_request`).
+### Error texts: configured RPC keys taken out by value
+
+- Every RPC URL the SDK is configured with is now taken out of every error text (`BlazeError.message`,
+  its `cause` chain and every text `scrubUrls` cleans) by value, in any shape a node prints it: without
+  the scheme, the host alone, a path segment, a query value, user or password, the key alone, upper
+  case, slash-escaped, split by an invisible character. Before, only text shaped like a URL was scrubbed.
+- The rule is the one of the Hermes plugin and the MCP server, pinned by the same 37 redact vectors
+  (`test/fixtures/scrub-vectors.json`). Only pieces of 8 characters or more are remembered: a shorter
+  query value, user, password, fragment or path segment is left to the URL-shaped scrub alone, so a
+  short value (`?chain=1`, `/v2/`) never withholds or cuts up normal messages. The last 32 configured
+  URLs are remembered, first in first out.
 
 ### CodeRabbit review fixes: findToken (on-chain index, third-party sources) and crossChainAverage
 
