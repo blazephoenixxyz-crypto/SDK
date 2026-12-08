@@ -28,7 +28,7 @@ import {
   USD_E18, aggregateQuotedPrices, crossChainAverage, crossChainPrice, formatQuotedUsd, impactKindMeasured, quotedUnitPriceUsd, wholeToBase,
   type QuotedDepthPoint, type QuotedPriceAggregate, type QuotedPricePoint,
 } from '../src/crossChain.js';
-import { MULTICALL3, MULTICALL3_ABI, USD_MAX_VIAS, usdFromVias, usdReferenceSizes, type UsdReadings } from '../src/usd.js';
+import { MULTICALL3, MULTICALL3_ABI, USD_MAX_VIAS, usdFromVias, usdReferenceSizes, type UsdReadings, type UsdValue } from '../src/usd.js';
 import type { Address, Hex, Hop, Preview, Route } from '../src/types.js';
 
 let passed = 0, failed = 0;
@@ -445,7 +445,7 @@ interface MockOpts {
   exactDown?: boolean;                       // previewPlanExact fails without revert data (node error)
   // previewPlan per pair: the netOut (and optionally the hops) the Quoter answers, or its revert data
   // previewPlan per pair: `at` is the block it runs in (height, and gen = reorgs at that height)
-  usd?: (tIn: Address, tOut: Address, amountIn: bigint, at: MockBlock) => { netOut: bigint; hops?: Hop[]; impactBps?: bigint } | { revert: Hex };
+  usd?: (tIn: Address, tOut: Address, amountIn: bigint, at: MockBlock) => { netOut: bigint; hops?: Hop[]; impactBps?: bigint; canExecute?: boolean } | { revert: Hex };
   decimalsFor?: Record<string, number | 'revert'>;   // decimals() per lowercase address
   arbsysEmpty?: boolean;                             // ArbSys (0x64) answers no data, as on a chain without it
   noBlockHash?: boolean;                             // the node refuses an EIP-1898 { blockHash } block parameter
@@ -553,7 +553,7 @@ function mockProvider(o: MockOpts = {}) {
               const u = o.usd(tIn, tOut, amt, cur);
               if ('revert' in u) throw Object.assign(new Error('execution reverted'), { code: 3, data: u.revert });
               const r = { ...mkRoute(tIn, tOut, amt, u.netOut), ...(u.hops ? { hops: u.hops } : {}), ...(u.impactBps !== undefined ? { expectedImpactBps: u.impactBps } : {}) };
-              return encodeFunctionResult({ abi: QUOTER_ABI, functionName: d.functionName, result: [{ ...mkPreview(r, umo ?? 0n), netOut: u.netOut }, r, false] as never });
+              return encodeFunctionResult({ abi: QUOTER_ABI, functionName: d.functionName, result: [{ ...mkPreview(r, umo ?? 0n, u.canExecute ?? true), netOut: u.netOut }, r, false] as never });
             }
             const route = mkRoute(tIn, tOut, amt, outFor(amt));
             return encodeFunctionResult({ abi: QUOTER_ABI, functionName: d.functionName, result: [mkPreview(route, umo ?? 0n), route, false] as never });
@@ -1371,7 +1371,7 @@ console.log('client · usdValue');
   const X = (n: number) => getAddress(`0x00000000000000000000000000000000000000${(0xb0 + n).toString(16)}`);
   const NO_ROUTE = encodeErrorResult({ abi: BLAZE_ERRORS_ABI, errorName: 'SolverE', args: [5] });
   const key = (a: string, b: string) => `${a.toLowerCase()}>${b.toLowerCase()}`;
-  type Ans = { netOut: bigint; hops?: Hop[] } | { revert: Hex };
+  type Ans = { netOut: bigint; hops?: Hop[]; canExecute?: boolean } | { revert: Hex };
   const table = (m: Record<string, (amt: bigint) => Ans>) =>
     (a: Address, b: Address, amt: bigint): Ans => m[key(a, b)]?.(amt) ?? { revert: NO_ROUTE };
   const hop = (a: Address, b: Address, amt: bigint): Hop => mkRoute(a, b, amt, 1n).hops[0]!;
@@ -1419,6 +1419,33 @@ console.log('client · usdValue');
     } catch (e) {
       check(name, false, `threw ${(e as BlazeError)?.code ?? ''} ${(e as Error)?.message?.slice(0, 120)}`);
     }
+  }
+  // A leg the Router would not execute, or whose route does not connect its tokens, is not measured.
+  // Each case prices the bad direct leg under the WETH via (1 USDC against 2), so measuring it would move the MIN.
+  // Red on 4b47e46 (both read 1_000_000n: the bad leg was measured).
+  // Mutant: drop `if (l.canExecute === false) return no(...)` in usd.ts (red: canExecute false, both the client and the pure check).
+  // Mutant: leg() does not copy pv.canExecute into the reading (red: 'usdValue: a leg with canExecute false is not measured').
+  // Mutant: drop the routeIsConsistent guard in leg() (red: 'usdValue: a leg whose route does not connect its tokens is not measured', 'usdValue: a leg whose hops do not chain is not measured').
+  // Mutant: the guard without `hops.length > 0` (red: 'usdValue: a 0-hop route and a netOut of 0 are not measured — null, not 0': its reason changes).
+  {
+    const viaWeth = { [key(TKN, WETH)]: () => ({ netOut: 10n ** 15n }), [key(WETH, USDC)]: () => ({ netOut: 2_000_000_000n }) };
+    const shape = (v: UsdValue): unknown[] => [v.usdValue, v.vias.map((x) => [x.path.length, x.status, x.usd])];
+    const good: unknown[] = [2_000_000n, [[2, 'not measured', undefined], [3, 'measured', 2_000_000n]]];
+    const blocked = setup({ usd: table({ ...viaWeth, [key(TKN, USDC)]: () => ({ netOut: 1_000_000n, canExecute: false }) }) });
+    const vb = await blocked.blaze.usdValue({ chain: 'base', token: TKN, amountIn: A });
+    eq('usdValue: a leg with canExecute false is not measured', [...shape(vb), vb.vias[0]!.reason], [...good, 'canExecute is false: the Router would not execute this leg']);
+    const astray = setup({ usd: table({ ...viaWeth, [key(TKN, USDC)]: (a) => ({ netOut: 1_000_000n, hops: [hop(TKN, X(1), a)] }) }) });
+    const va = await astray.blaze.usdValue({ chain: 'base', token: TKN, amountIn: A });
+    eq('usdValue: a leg whose route does not connect its tokens is not measured', [...shape(va), va.vias[0]!.reason], [...good, 'the route does not connect the leg tokens']);
+    const broken = setup({ usd: table({ ...viaWeth, [key(TKN, USDC)]: (a) => ({ netOut: 1_000_000n, hops: [hop(TKN, X(1), a), hop(X(2), USDC, a)] }) }) });
+    eq('usdValue: a leg whose hops do not chain is not measured', shape(await broken.blaze.usdValue({ chain: 'base', token: TKN, amountIn: A })), good);
+    // The same leg, executable and connected (one hop and two chained hops), is measured as before.
+    const fine = setup({ usd: table({ ...viaWeth, [key(TKN, USDC)]: (a) => ({ netOut: 1_000_000n, canExecute: true, hops: [hop(TKN, X(1), a), hop(X(1), USDC, a)] }) }) });
+    eq('usdValue: an executable, connected leg is measured', (await fine.blaze.usdValue({ chain: 'base', token: TKN, amountIn: A })).vias[0]!.status, 'measured');
+    const pure = (canExecute?: boolean) => usdFromVias(readings({ vias: [
+      { path: [TKN, USDC], legs: [{ ...direct(1_000_000n).legs[0]!, ...(canExecute !== undefined ? { canExecute } : {}) }] }, viaX(WETH, 10n ** 15n, A, 2_000_000_000n),
+    ] })).usdValue;
+    eq('usdFromVias: canExecute false is not measured; true or absent is', [pure(false), pure(true), pure()], [2_000_000n, 1_000_000n, 1_000_000n]);
   }
   // all fail — mutant: no measured via gives usdValue 0n
   {

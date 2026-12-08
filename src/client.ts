@@ -552,11 +552,13 @@ export class BlazePhoenix {
       }
       try {
         const [pv] = decodeFunctionResult({ abi: QUOTER_ABI, functionName: 'previewPlan', data: r.returnData }) as unknown as [Preview, Route, boolean];
+        // Not the leg asked for: no measurement, no route to plan the vias from (an empty route keeps its 0-hop reason).
+        if (pv.route.hops.length > 0 && !routeIsConsistent(pv.route, l.tokenIn, l.tokenOut)) return { reading: { ...l, error: 'the route does not connect the leg tokens' } };
         const route = pv.route.hops.map((h) => ({
           tokenIn: h.tokenIn, tokenOut: h.tokenOut, amountIn: h.amountIn, out: h.expectedOut,
           legs: h.legs.map((g) => ({ pool: g.pool, kind: g.kind, amountIn: g.amountIn, out: g.expectedOut })),
         }));
-        return { reading: { ...l, netOut: pv.netOut, hops: pv.route.hops.length, impactBps: pv.route.expectedImpactBps, route }, route: pv.route };
+        return { reading: { ...l, netOut: pv.netOut, hops: pv.route.hops.length, impactBps: pv.route.expectedImpactBps, route, canExecute: pv.canExecute }, route: pv.route };
       } catch {
         return { reading: { ...l, error: 'the Quoter answer did not decode' } };
       }
