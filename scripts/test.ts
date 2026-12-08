@@ -264,6 +264,47 @@ for (const s of ['url: https%3A%2F%2FSECRET%2Fpart@rpc.example/path', 'url: http
   eq('a multibyte RPC answer of 4,000,001 bytes (about 2,000,000 chars) is refused', await ask(CAP + 1, true), 'rpc_error, over the cap');
   eq('... that answer was 4,000,001 bytes and under 2,000,100 chars', [sent, chars < 2_000_100], [CAP + 1, true]);
   srv.closeAllConnections(); srv.close();
+
+  // The capped fetch keeps the transport's redirect refusal: a node that answers 307 to another host
+  // ends in rpc_error and the other host is never asked (the key in the path would go with the call).
+  // Green on 4b47e46 and e4ca580: the refusal was there; the row pins it through the fetch the cap
+  // adds, which receives viem's fetch options and could drop them. Mutant: cappedFetch calls
+  // `globalThis.fetch(input, { ...init, redirect: 'follow' })` (red: the answer is read, 1 hit).
+  let hit = 0;
+  const target = createServer((q, r) => {
+    hit++;
+    let body = '';
+    q.on('data', (c) => { body += c; });
+    q.on('end', () => {
+      const a = JSON.parse(body || '{"id":1}') as { id: number };
+      r.writeHead(200, { 'content-type': 'application/json' });
+      r.end(JSON.stringify({ jsonrpc: '2.0', id: a.id, result: '0x2105' }));
+    });
+  });
+  const targetPort = await new Promise<number>((ok) => target.listen(0, '127.0.0.1', () => ok((target.address() as { port: number }).port)));
+  const front = createServer((_q, r) => { r.writeHead(307, { location: `http://127.0.0.1:${targetPort}/v2/SECRETKEY` }); r.end(); });
+  const frontPort = await new Promise<number>((ok) => front.listen(0, '127.0.0.1', () => ok((front.address() as { port: number }).port)));
+  let redirected: string;
+  try { await new RpcRouter({ base: `http://127.0.0.1:${frontPort}/v2/SECRETKEY` }, { retries: 0, timeoutMs: 10_000 }).client('base'); redirected = 'read'; }
+  catch (e) { redirected = e instanceof BlazeError ? e.code : 'not a BlazeError'; }
+  eq('an RPC answer that redirects (307) to another host is refused, and that host is never asked', [redirected, hit], ['rpc_error', 0]);
+  front.closeAllConnections(); front.close(); target.closeAllConnections(); target.close();
+
+  // Past the cap the read is cancelled, so the rest of the answer is not left pending on the
+  // connection. fetch is replaced for this one call by an answer that never ends and counts its
+  // cancels. Mutant: drop `await reader.cancel().catch(() => {});` from cappedFetch (red: 0 cancels).
+  const realFetch = globalThis.fetch;
+  let cancelled = 0, pulled = 0;
+  globalThis.fetch = (async () => new Response(new ReadableStream<Uint8Array>({
+    pull(c) { pulled++; c.enqueue(new Uint8Array(65_536).fill(32)); },
+    cancel() { cancelled++; },
+  }), { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch;
+  let endless: string;
+  try {
+    try { await new RpcRouter({ base: url }, { retries: 0, timeoutMs: 10_000 }).client('base'); endless = 'read'; }
+    catch (e) { endless = e instanceof BlazeError ? e.code : 'not a BlazeError'; }
+  } finally { globalThis.fetch = realFetch; }
+  eq('an endless RPC answer is refused past the cap and its read cancelled once', [endless, cancelled, pulled <= Math.ceil(CAP / 65_536) + 2], ['rpc_error', 1, true]);
 }
 {
   const env = { BLAZEPHOENIX_RPC_BASE: 'https://a.example.com, https://b.example.com', BLAZEPHOENIX_RPC_1: 'https://c.example.com' };
