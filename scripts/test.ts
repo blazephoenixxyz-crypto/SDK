@@ -30,6 +30,7 @@ import {
 } from '../src/crossChain.js';
 import { MULTICALL3, MULTICALL3_ABI, USD_MAX_VIAS, usdFromVias, usdReferenceSizes, type UsdReadings, type UsdValue } from '../src/usd.js';
 import { MARK as SECRET_MARK, SHORT as SECRET_SHORT, __resetSecrets, redactSecrets, rememberSecret } from '../src/redact.js';
+import { why as whyOnchain } from '../src/find/onchain/rpc.js';
 import type { Address, Hex, Hop, Preview, Route } from '../src/types.js';
 
 let passed = 0, failed = 0;
@@ -3414,6 +3415,26 @@ console.log('thirdParty');
   eq('32 remembered URLs: every key taken out', seen().slice(0, 32).every(Boolean), true);
   rememberSecret(`https://rpc.example.org/${key(32)}`);
   eq('the 33rd pushes the first out', seen(), [false, ...Array(32).fill(true)]);
+  __resetSecrets();
+}
+{
+  // A remembered RPC URL that is a prefix of another URL in the text: taken out by value first, it
+  // left `[redacted]/v2/KEY`, which the URL pattern no longer reads as a URL, so the key was printed.
+  // The URL scrub runs first, then the remembered values. Red on 115c888 (every row).
+  // Mutant: redactKnown before the URL replace in scrubUrls (red: every row).
+  __resetSecrets();
+  rememberSecret('https://rpc.example.org');
+  const KEY = 'PRIVATEKEY123';
+  for (const [name, text] of [
+    ['path key', `fetch failed: https://rpc.example.org/v2/${KEY}`],
+    ['json-escaped slashes', `{"url":"https:\\/\\/rpc.example.org\\/v2\\/${KEY}"}`],
+    ['percent-encoded', `url=https%3A%2F%2Frpc.example.org%2Fv2%2F${KEY}`],
+  ]) {
+    const out = scrubUrls(text);
+    check(`a URL under a remembered prefix leaves no key (${name})`, !out.toLowerCase().includes(KEY.toLowerCase()), out);
+  }
+  const stored = whyOnchain(new Error(`eth_blockNumber failed: https://rpc.example.org/v2/${KEY}`));
+  check('... nor through the on-chain index error text (why)', !stored.toLowerCase().includes(KEY.toLowerCase()), stored);
   __resetSecrets();
 }
 {

@@ -114,14 +114,15 @@ export function redact(url: string): string {
 const DECODE_ROUNDS = 8;
 
 /** Every URL inside a message, redacted. A transport's error text quotes the URL it called,
- *  key and all, so a message is scrubbed before it leaves the router. First every piece of every
- *  configured RPC URL is taken out by value (redactKnown), whatever shape the node gave it. */
+ *  key and all, so a message is scrubbed before it leaves the router. First every URL is cut to its
+ *  host; then every piece of every configured RPC URL is taken out by value (redactKnown), whatever
+ *  shape the node gave it. Not the other way round: a remembered URL that is a prefix of the quoted
+ *  one would leave `[redacted]/v2/KEY`, no longer a URL to the pattern, key in view. */
 export function scrubUrls(text: string): string {
-  text = redactKnown(text);
   // `://` also reaches a message JSON-escaped (`:\/\/`), percent-encoded once or more (`%3A%2F%2F`, `%253A%252F%252F`),
   // partly encoded (`:%2F%2F`, `%3A//`) or with backslashes (`:\\`, `%5C`), which a URL parser reads as `/`.
   // No leading `\b`: a URL after a percent-encoded delimiter (`url%3Dhttps…`) follows a word character.
-  return text.replace(/(?:https?|wss?)(?::|%(?:25)*3A)(?:\\?\/|\\|%(?:25)*(?:2F|5C)){2}[^\s"'<>]+/gi, (m) => {
+  return redactKnown(text.replace(/(?:https?|wss?)(?::|%(?:25)*3A)(?:\\?\/|\\|%(?:25)*(?:2F|5C)){2}[^\s"'<>]+/gi, (m) => {
     let u = m.replace(/\\\//g, '/');
     // Decode only a URL whose own separator is encoded; a literal URL keeps its escapes (`%2F` in userinfo stays userinfo).
     if (!/^[a-z]+:\/\//i.test(u)) {
@@ -135,7 +136,7 @@ export function scrubUrls(text: string): string {
       try { const p = new URL(u); if ((p.pathname + p.search + p.hash).includes('@')) return '<invalid url>'; } catch { return '<invalid url>'; }
     }
     return redact(u);
-  });
+  }));
 }
 
 export function transportFrom(src: RpcSource, opts: TransportOptions = {}): Transport {

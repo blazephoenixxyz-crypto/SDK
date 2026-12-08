@@ -58,8 +58,11 @@ export const WARNINGS = {
   trust: 'Candidates come from third-party indexes (CoinGecko, Dexscreener): they only propose addresses. Everything shown about a candidate is read on your RPC.',
   thirdParties: 'Third parties saw this query: it was sent to CoinGecko and Dexscreener.',
   notEndorsed: 'Found on chain is not endorsed: anyone can create a venue.',
-  /** The index did not cover every source to its target block: a deeper token may sit outside it. */
-  coverage: (range: string) => `On-chain coverage is incomplete (blocks ${range}; see discovery.coverage): the first candidate is the most liquid of those found, a deeper one may exist outside what was scanned.`,
+  /** The index did not cover every source to its target block: a deeper token may sit outside it.
+   *  ranked false (no depth measured): the same warning with no claim about liquidity. */
+  coverage: (range: string, ranked = true) => ranked
+    ? `On-chain coverage is incomplete (blocks ${range}; see discovery.coverage): the first candidate is the most liquid of those found, a deeper one may exist outside what was scanned.`
+    : `On-chain coverage is incomplete (blocks ${range}; see discovery.coverage): another token may exist outside what was scanned.`,
   noneFound: (range: string) => `none found in the covered range (blocks ${range}); not found is not "does not exist"`,
   belowFloor: (n: number) => `${n} more below 0.1% of the deepest (includeDust: true lists them, still within maxCandidates)`,
   /** n proposed addresses were not read (maxCandidates); notMeasured of them had no complete pre-filter measure. */
@@ -492,7 +495,7 @@ export async function findToken(req: FindTokenRequest): Promise<FindTokenResult>
   const warnings: string[] = [...(ranked ? [WARNINGS.mostLiquid] : candidates.length ? [WARNINGS.depthNotMeasured] : []), WARNINGS.dyor(sameTicker, unread, byAddr.size - picked.length), WARNINGS.notSafety, WARNINGS.liquidityVsDepth];
   if (mode !== 'centralized') warnings.push(WARNINGS.notEndorsed);
   if (mode !== 'onchain') warnings.push(WARNINGS.trust, WARNINGS.thirdParties);
-  if (d && !d.complete) warnings.push(WARNINGS.coverage(covered(d)));
+  if (d && !d.complete) warnings.push(WARNINGS.coverage(covered(d), ranked));
   if (belowFloor > 0 && !includeDust) warnings.push(WARNINGS.belowFloor(belowFloor));
   if (left.length > 0) warnings.push(WARNINGS.omitted(left.length, notMeasured.length));
   if (mode === 'onchain' && d && candidates.length === 0) warnings.push(WARNINGS.noneFound(covered(d)));

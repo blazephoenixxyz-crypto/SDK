@@ -62,6 +62,9 @@
   query value, user, password, fragment or path segment is left to the URL-shaped scrub alone, so a
   short value (`?chain=1`, `/v2/`) never withholds or cuts up normal messages. The last 32 configured
   URLs are remembered, first in first out.
+- `scrubUrls` cuts every URL to its host first and takes the remembered values out after. In the
+  other order a remembered URL that is a prefix of the quoted one (`https://rpc.example.org` against
+  `https://rpc.example.org/v2/KEY`) left `[redacted]/v2/KEY`, which no longer reads as a URL.
 ### Remote JSON bodies are capped
 
 - The deployment registry document and the findToken third-party sources (CoinGecko, Dexscreener)
@@ -140,6 +143,9 @@
   candidate's depth is `MEASURED`. When no candidate's depth was measured, the new
   `WARNINGS.depthNotMeasured` takes its place (none is labelled, the order says nothing about
   liquidity); with no candidate, neither is given.
+- `WARNINGS.coverage(range, ranked?)`: an incomplete index with no depth measured keeps the coverage
+  warning without "the first candidate is the most liquid of those found". `ranked` defaults to
+  `true`, so `WARNINGS.coverage(range)` is the text it was.
 
 ## 1.9.0 — Phoenix Check: execution cross-check; optional third-party signals
 
