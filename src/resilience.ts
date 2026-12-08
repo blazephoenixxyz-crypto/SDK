@@ -118,9 +118,15 @@ export async function resilientFetch(
   throw lastErr instanceof Error ? lastErr : new Error('request failed');
 }
 
+/** How much of an untrusted JSON document is held before it is refused, in chars (UTF-16 units of
+ *  the decoded text). The one cap for every remote document: readJson and the third-party reader. */
+export const MAX_BODY_CHARS = 2_000_000;
+const overCap = () => new Error(`body over ${MAX_BODY_CHARS} chars`);
+
 /** Read a JSON body within `ms`. resilientFetch stops its timer at the headers, so a source that
  *  stalls its body would otherwise hold the caller with no deadline. A non-2xx answer is not read:
- *  its body is cancelled so the connection is released. */
+ *  its body is cancelled so the connection is released. A body past MAX_BODY_CHARS is refused by
+ *  name; a streamed one is cancelled as soon as it passes the cap, before the rest is downloaded. */
 export async function readJson(res: Response, ms: number): Promise<unknown> {
   if (!res.ok) {
     res.body?.cancel().catch(() => {});
@@ -128,7 +134,12 @@ export async function readJson(res: Response, ms: number): Promise<unknown> {
   }
   // An owned reader, so the deadline can cancel the read instead of leaving the download running.
   const reader = res.body?.getReader();
-  if (!reader) return res.json();
+  if (!reader) {
+    // A transport with no stream reader is read whole: the cap still decides what is parsed.
+    const whole = await res.text();
+    if (whole.length > MAX_BODY_CHARS) throw overCap();
+    return JSON.parse(whole) as unknown;
+  }
   const body = (async () => {
     const dec = new TextDecoder();
     let text = '';
@@ -136,6 +147,10 @@ export async function readJson(res: Response, ms: number): Promise<unknown> {
       const { done, value } = await reader.read();
       if (done) break;
       text += dec.decode(value, { stream: true });
+      if (text.length > MAX_BODY_CHARS) {
+        reader.cancel().catch(() => {});
+        throw overCap();
+      }
     }
     return JSON.parse(text + dec.decode()) as unknown;
   })();

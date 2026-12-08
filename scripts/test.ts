@@ -382,6 +382,52 @@ console.log('registry');
     if (status === 200) check('registry: a 200 body is read, not cancelled (control)', cancelled === 0, String(cancelled));
     else check(`registry and CoinGecko: an HTTP ${status} body is cancelled, not read`, cancelled === 1 && cgCancelled >= 1 && cg === 'done', `${cancelled} ${cgCancelled} ${cg}`);
   }
+  {
+    // readJson holds at most 2_000_000 chars (UTF-16 units of the decoded text; the bodies below are
+    // ASCII, so chars = bytes) of an untrusted JSON document, the same cap as the third-party reader.
+    // Past it the read is cancelled at once and fails by name; a body exactly at the cap is read.
+    // Red on 4b47e46 (no cap: the endless body is read until the deadline, the cap+1 bodies parse).
+    // Mutant: drop the cap check in the reader loop (red: 'readJson: a streamed body past the cap is
+    // cancelled early', 'readJson: a streamed body of cap+1 chars is refused' and the registry row).
+    // Mutant: keep the cap check but drop its reader.cancel() (red: 'readJson: a streamed body past the cap is cancelled early').
+    // Mutant: drop the cap check on the text() branch (red: 'readJson: a text()-only body of cap+1 chars is refused').
+    const { readJson, MAX_BODY_CHARS } = await import('../src/resilience.js');
+    const CAP = 2_000_000;
+    eq('readJson: the cap is 2_000_000 chars', MAX_BODY_CHARS, CAP);
+    const why = async (p: Promise<unknown>) => { try { await p; return 'read'; } catch (e) { return (e as Error).message; } };
+    let pulls = 0, cancelled = 0;
+    const endless = new ReadableStream<Uint8Array>({
+      async pull(c) { pulls++; await new Promise((r) => setTimeout(r, 20)); c.enqueue(new TextEncoder().encode(' '.repeat(600_000))); },
+      cancel() { cancelled++; },
+    });
+    const t0 = Date.now();
+    const endlessOut = await why(readJson(new Response(endless), 1_000));
+    eq('readJson: a streamed body past the cap is cancelled early',
+      [endlessOut, cancelled, pulls <= 6, Date.now() - t0 < 900], ['body over 2000000 chars', 1, true, true]);
+    // A valid JSON string of exactly n chars, streamed in odd-sized chunks.
+    const doc = (n: number) => `"${'a'.repeat(n - 2)}"`;
+    const streamed = (s: string) => {
+      const bytes = new TextEncoder().encode(s);
+      let at = 0;
+      return new Response(new ReadableStream<Uint8Array>({
+        pull(c) { if (at >= bytes.length) { c.close(); return; } c.enqueue(bytes.subarray(at, at + 333_333)); at += 333_333; },
+      }));
+    };
+    const atCap = await readJson(streamed(doc(CAP)), 5_000);
+    eq('readJson: a streamed body of exactly the cap is read', [typeof atCap, (atCap as string).length], ['string', CAP - 2]);
+    eq('readJson: a streamed body of cap+1 chars is refused', await why(readJson(streamed(doc(CAP + 1)), 5_000)), 'body over 2000000 chars');
+    // A transport with no stream reader (e.g. node-fetch) is read whole through text(): the same cap applies.
+    const textOnly = (s: string) => ({ ok: true, status: 200, body: undefined, text: async () => s, json: async () => JSON.parse(s) }) as unknown as Response;
+    const textAtCap = await readJson(textOnly(doc(CAP)), 5_000);
+    eq('readJson: a text()-only body of exactly the cap is read', (textAtCap as string).length, CAP - 2);
+    eq('readJson: a text()-only body of cap+1 chars is refused', await why(readJson(textOnly(doc(CAP + 1)), 5_000)), 'body over 2000000 chars');
+    // Through a caller: an oversized registry document is refused by name and the embedded snapshot stays.
+    const bigWarn: string[] = [];
+    const bigReg = new Registry({ mode: 'auto', url: 'https://registry-big.example/r', onWarning: (m) => bigWarn.push(m),
+      fetchFn: (async () => streamed(doc(CAP + 1))) as unknown as typeof fetch });
+    await bigReg.ready();
+    check('registry: a document past the cap is refused by name', bigWarn.some((m) => m.includes('body over 2000000 chars')) && bigReg.resolve(8453).version === '1.0.0', bigWarn.join(' | '));
+  }
 
   // Two clients in one process: one download, but BOTH registries learn the new addresses.
   let downloads = 0;

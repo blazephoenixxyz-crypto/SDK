@@ -11,6 +11,13 @@
   ladder needs it from the first); one when `decimals()` fails and the direct route touches no other
   token. The bound stays at most 4.
 
+### Remote JSON bodies are capped
+
+- The deployment registry document and the findToken third-party sources (CoinGecko, Dexscreener)
+  now refuse a body past 2,000,000 chars (`body over 2000000 chars`), the cap the third-party
+  signals already had. A streamed body is cancelled as soon as it passes the cap; before, it was read
+  whole until the deadline. A transport with no stream reader is read through `text()`, not `json()`.
+
 ### CodeRabbit review fixes: findToken (on-chain index, third-party sources) and crossChainAverage
 
 - `Discovery.target.confirmationsKnown` (new, optional): `indexStatus` now reports the confirmation
