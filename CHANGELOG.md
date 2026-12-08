@@ -46,6 +46,13 @@
   refresh that moves the Quoter under the same version string leaves the depth `not_measured`,
   with the reason, instead of mixing two deployments.
 
+### findToken: a stopped index run is never complete
+
+- `discovery.complete` is now `false` whenever this run stopped on its budget (`budgetMs` or
+  `maxRequests`), as `FindTokenRequest` documents. It came from the stored snapshot alone, so a run
+  stopped over an index completed earlier reported `complete: true`, labelled the first candidate
+  `most liquid` and left out the coverage warning. `indexStatus` (no run) is unchanged.
+
 ## 1.9.0 — Phoenix Check: execution cross-check; optional third-party signals
 
 - Every quote and swap also reads the Quoter's dry-run of the same request (`previewPlanExact`)
