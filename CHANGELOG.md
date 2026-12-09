@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased — simulate reads the allowance; the 0.1% floor names what it leaves out
+
+- `simulate(plan, from)` reads the allowance of `from` for the Router when it runs, for any plan
+  with an approval step. Before, it took `plan.approval.current` from when the plan was built: a
+  plan built before the approval kept answering `allowance`, and a plan built without `from` was
+  not checked for the account asked.
+- `findToken` returns `belowFloorAddresses`: the proposed addresses under 0.1% of the deepest
+  pre-filter measure, deepest first, one per `discovery.belowFloor`. Before, they were only counted.
+
 ## Unreleased — declared X-Ray limits; find labels in llms.txt; the bot example
 
 - `TIER_LIMITS.A` names the fixed gas of each simulated call (a Router sale 3,000,000; after an

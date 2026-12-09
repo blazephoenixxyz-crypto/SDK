@@ -894,12 +894,19 @@ export class BlazePhoenix {
   }
 
   /** eth_call the swap from `from` on your RPC: the realised amountOut if it
-   *  would settle now, or the decoded reason it would revert. */
+   *  would settle now, or the decoded reason it would revert. A plan with an
+   *  approval step has its allowance read now, for `from`: the plan's
+   *  `approval.current` is what it was when the plan was built. */
   async simulate(plan: SwapPlan, from: Address): Promise<SimulationResult> {
-    if (plan.approval && plan.approval.current !== undefined && plan.approval.current < plan.quote.amountIn) {
-      return { ok: false, error: { contract: 'unknown', name: 'allowance', reason: 'the Router is not approved for tokenIn yet — send plan.approval.tx first' } };
-    }
     const client = await this.rpc.client(plan.tx.chainId);
+    if (plan.approval) {
+      const current = await client.readContract({
+        address: plan.approval.token, abi: ERC20_ABI, functionName: 'allowance', args: [from, plan.approval.spender],
+      }).catch((e: unknown) => this.wrapReadError(e, 'allowance'));
+      if (current < plan.quote.amountIn) {
+        return { ok: false, error: { contract: 'unknown', name: 'allowance', reason: 'the Router is not approved for tokenIn yet — send plan.approval.tx first' } };
+      }
+    }
     try {
       const { data } = await client.call({ account: from, to: plan.tx.to, data: plan.tx.data, value: plan.tx.value });
       const amountOut = data && data !== '0x'

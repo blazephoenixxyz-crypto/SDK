@@ -204,6 +204,9 @@ export interface FindTokenResult {
   /** The omitted addresses whose pre-filter measure is missing or partial (no bridge venue, a Uniswap V4
    *  venue, an unread venue, or a centralized proposal): nothing measured says they are shallow. */
   omittedNotMeasured: Address[];
+  /** The proposed addresses under 0.1% of the deepest pre-filter measure (discovery.belowFloor counts them): left out
+   *  unless includeDust, by measure, deepest first. Each can be read with includeDust: true or a narrower query. */
+  belowFloorAddresses: Address[];
   warnings: string[];
   basis: string;
 }
@@ -471,7 +474,7 @@ export async function findToken(req: FindTokenRequest): Promise<FindTokenResult>
     e.agreement = on && off ? 'both' : on ? 'onchain-only' : 'centralized-only';
   }
   const includeDust = req.includeDust === true;
-  const { queue, belowFloor } = floorAndQueue([...byAddr.values()], includeDust);
+  const { queue, belowFloor, belowFloorAddresses } = floorAndQueue([...byAddr.values()], includeDust);
   const picked = queue.slice(0, max);
   const left = queue.slice(max);
   const notMeasured = left.filter((p) => typeof p.prefilterUsd !== 'bigint' || p.prefilterPartial === true);
@@ -507,6 +510,7 @@ export async function findToken(req: FindTokenRequest): Promise<FindTokenResult>
     query, chainId, mode, discovery, candidates,
     sources: [...(onchain ? [onchain.status] : []), ...(answers ?? []).map((a) => a.status)],
     omitted: left.length, omittedAddresses: left.map((p) => p.address), omittedNotMeasured: notMeasured.map((p) => p.address),
+    belowFloorAddresses,
     warnings, basis: BASIS,
   };
 }

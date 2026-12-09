@@ -95,11 +95,16 @@ const byProposersThenAddress = (x: Queued, y: Queued) =>
  *  proposers, then address. A partly measured token sits in both lanes and is queued at its first turn.
  *  So tokens the pre-filter cannot measure keep about half the slots: a flood of cheap measured
  *  impostors cannot push them all out, and one of them cannot pick a place by its address. */
-export function floorAndQueue<T extends Queued>(items: readonly T[], includeDust = false): { queue: T[]; belowFloor: number } {
+export function floorAndQueue<T extends Queued>(items: readonly T[], includeDust = false): { queue: T[]; belowFloor: number; belowFloorAddresses: Address[] } {
   let deepest: bigint | null = null;
   for (const x of items) if (typeof x.prefilterUsd === 'bigint' && (deepest === null || x.prefilterUsd > deepest)) deepest = x.prefilterUsd;
   const below = (x: T) => deepest !== null && typeof x.prefilterUsd === 'bigint' && x.prefilterPartial !== true && !(x.prefilterUsd * PREFILTER_FLOOR_DIVISOR >= deepest);
-  const belowFloor = items.filter(below).length;
+  // Named as well as counted (with or without includeDust): by measure, then proposers, then address.
+  const belowFloorAddresses = items.filter(below).sort((x, y) => {
+    const a = x.prefilterUsd as bigint, b = y.prefilterUsd as bigint;
+    return a !== b ? (b > a ? 1 : -1) : byProposersThenAddress(x, y);
+  }).map((x) => x.address);
+  const belowFloor = belowFloorAddresses.length;
   const kept = includeDust ? [...items] : items.filter((x) => !below(x));
   const measured = kept.filter((x) => typeof x.prefilterUsd === 'bigint').sort((x, y) => {
     const a = x.prefilterUsd as bigint, b = y.prefilterUsd as bigint;
@@ -115,5 +120,5 @@ export function floorAndQueue<T extends Queued>(items: readonly T[], includeDust
   for (let i = 0; i < Math.max(measured.length, notMeasured.length); i++) {
     for (const x of [measured[i], notMeasured[i]]) if (x !== undefined && !seen.has(lc(x.address))) { seen.add(lc(x.address)); queue.push(x); }
   }
-  return { queue, belowFloor };
+  return { queue, belowFloor, belowFloorAddresses };
 }

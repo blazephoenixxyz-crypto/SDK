@@ -190,6 +190,26 @@ test('[range] includeDust lists the tokens below the floor, still counted, with 
   assert.ok(!r.warnings.some((x) => x.includes('below 0.1% of the deepest')));
 });
 
+// 7098: the floor names what it leaves out. Red on 8fd5c38: belowFloor counted tk(3), no field named it.
+// Mutant: floorAndQueue returns belowFloorAddresses [] -> tk(3) is counted and not named.
+// Mutant: the list keeps only what includeDust left out -> empty with includeDust while belowFloor is 1.
+// Mutant: the list is built from `!below` -> it names the kept tokens instead.
+test('[range] the tokens below the floor are named in belowFloorAddresses, one entry per count, with or without includeDust', async () => {
+  for (const includeDust of [false, true]) {
+    const r = await find(floorWorld(), { includeDust });
+    assert.deepEqual(r.belowFloorAddresses, [tk(3)], `includeDust ${includeDust}`);
+    assert.equal(r.belowFloorAddresses.length, r.discovery!.belowFloor);
+    assert.ok(!r.belowFloorAddresses.includes(tk(2)), 'exactly at the floor: not below it');
+  }
+  const flood: Tok[] = [{ n: 1, usdcBalance: 100_000n * E6, depthUsd: 1_000_000n },
+    ...Array.from({ length: 20 }, (_, i): Tok => ({ n: 100 + i, usdcBalance: 1n * E6, depthUsd: 10n }))];
+  const f = await find(world(flood));
+  assert.equal(f.belowFloorAddresses.length, 20);
+  assert.equal(new Set(f.belowFloorAddresses).size, 20, 'no duplicate');
+  assert.deepEqual([...f.belowFloorAddresses].sort(), flood.slice(1).map((t) => tk(t.n)).sort());
+  assert.ok(!f.belowFloorAddresses.includes(tk(1)));
+});
+
 // Mutant: a null measure counts as below the floor -> the unmeasured token is dropped. Mutant: M ++ U -> tk(3) cut.
 test('[vector] a token with no measure (no bridge venue) is kept, in its own lane: absent is not zero', async () => {
   const toks: Tok[] = [{ n: 1, usdcBalance: 1_000_000n, depthUsd: 100_000n }, { n: 2, usdcBalance: 900_000n, depthUsd: 90_000n }, { n: 3, pairWith: addrX, depthUsd: 1_000_000n }];

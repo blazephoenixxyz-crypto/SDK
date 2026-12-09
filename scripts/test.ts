@@ -1139,6 +1139,29 @@ console.log('client · 1.x');
   const p5 = await blaze.buildSwap({ tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 10n ** 18n, recipient: ME, from: ME, simulate: true });
   eq('buildSwap simulate:true: a plan that still needs its approval is not refused, it carries the allowance answer',
     [p5.approval !== null, p5.simulation?.ok, p5.simulation?.error?.name], [true, false, 'allowance']);
+  // 5629: the allowance is read when simulate runs, for the account asked, not taken from the plan.
+  // Red on 8fd5c38: a plan built before the approval kept answering 'allowance' after the approval landed.
+  // Mutant: simulate trusts plan.approval.current again -> the approved account still gets 'allowance'.
+  // Mutant: the re-read compares with `<=` -> an allowance of exactly amountIn is refused.
+  {
+    const live: MockOpts = { allowance: 0n };
+    const { provider: later } = mockProvider(live);
+    const bl = new BlazePhoenix({ rpc: later, registry: { mode: 'embedded' } });
+    const amt = 10n ** 18n;
+    const pl = await bl.buildSwap({ tokenIn: 'WETH', tokenOut: 'USDC', amountIn: amt, recipient: ME, from: ME });
+    eq('simulate (5629): the plan was built before the approval', [pl.approval?.current], [0n]);
+    for (const [have, want] of [[amt - 1n, 'allowance'], [amt, 'ok'], [amt + 1n, 'ok'], [10n ** 30n, 'ok']] as const) {
+      live.allowance = have;
+      const s = await bl.simulate(pl, ME);
+      eq(`simulate (5629): allowance read at simulate time (${have})`,
+        [s.ok ? 'ok' : s.error?.name, s.ok ? s.amountOut : undefined], [want, want === 'ok' ? 2_990n : undefined]);
+    }
+    // Built without `from`, the allowance is gone when simulate runs: the answer is 'allowance' for the account asked.
+    live.allowance = 0n;
+    const pr = await bl.buildSwap({ tokenIn: 'WETH', tokenOut: 'USDC', amountIn: amt, recipient: ME });
+    const sr = await bl.simulate(pr, ME);
+    eq('simulate (5629): a plan built without `from` reads the allowance of the account asked', [sr.ok, sr.error?.name], [false, 'allowance']);
+  }
   await throwsCode('buildSwap simulate:true needs from',
     () => blaze.buildSwap({ tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 10n ** 18n, recipient: ME, simulate: true }), 'bad_request');
 
