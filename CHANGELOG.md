@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased — lookalike: letters that upper case reads as ASCII
+
+- `lookalike` gives the reason `case folding: U+0131 reads as ASCII I` for a letter outside ASCII that
+  `skeleton`'s upper case turns into ASCII letters (U+0131 as `I`, U+00DF as `SS`). Before, such a
+  symbol had an ASCII skeleton and `suspicious: false`. A test sweeps every code point: one whose
+  skeleton is ASCII letters or digits always has a reason.
+
 ## Unreleased — BZPX token not pinned until launch
 
 - No chain pins a BZPX token address: `CHAINS[n].bzpx` is `undefined` everywhere, and the `BZPX`

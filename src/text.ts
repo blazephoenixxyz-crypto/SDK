@@ -75,5 +75,9 @@ export function lookalike(s: unknown): LookalikeReport {
   const conf = [...vis].filter((ch) => CONFUSABLE[ch] !== undefined);
   if (conf.length > 0) reasons.push(`confusable letters: ${conf.map((c) => `U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}`).join(' ')} look like ASCII ${conf.map((c) => CONFUSABLE[c]).join('')}`);
   if (vis.normalize('NFKC') !== vis) reasons.push('compatibility forms: fullwidth, mathematical or other letters that fold to plain ones');
+  // skeleton's upper case reads some letters as ASCII that no row above names (U+0131 as I, U+00DF as SS).
+  const fold = [...vis].filter((ch) => ch.codePointAt(0)! > 0x7f && CONFUSABLE[ch] === undefined && ch.normalize('NFKC') === ch
+    && /^[A-Z0-9]+$/.test(ch.toUpperCase()));
+  if (fold.length > 0) reasons.push(`case folding: ${fold.map((c) => `U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}`).join(' ')} reads as ASCII ${fold.map((c) => c.toUpperCase()).join('')}`);
   return { suspicious: reasons.length > 0, reasons, scripts, skeleton: skeleton(raw) };
 }
