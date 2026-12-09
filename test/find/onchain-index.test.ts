@@ -16,7 +16,6 @@ import { buildIndex, indexStatus, searchIndex, updateIndex, type Discovery, type
 import { HUB_KIND } from '../../src/find/onchain/scan.js';
 import { FileStore, materialize, MemoryStore, type CursorOp, type IndexOp, type IndexStore } from '../../src/find/onchain/store.js';
 import { MULTICALL3 } from '../../src/find/onchain/symbols.js';
-import { CONFUSABLE, SKELETON_VERSION, skeleton, tokenText } from '../../src/text.js';
 import { addr, FakeChain, factoryLog, v2Log, v3Log, word, type FakeChainOptions, type FakeLog } from './fake-rpc.js';
 
 const CHAIN = 8453;
@@ -1489,7 +1488,9 @@ test('[vector] skeleton keys stored under an older table are keyed again, or rea
 
 // Mutant: text.ts SKELETON_VERSION a fixed string (not derived from the rows) -> the hash below differs.
 // Mutant: text.ts SKELETON_VERSION hashes UTS39_ASCII alone (the hand rows left out) -> the hash below differs.
-test('[unit] SKELETON_VERSION is the hash of the table; keys made again from uncut stored text are the keys of the text read', () => {
+test('[unit] SKELETON_VERSION is the hash of the table; keys made again from uncut stored text are the keys of the text read', async () => {
+  // Imported here, so this file still loads on a src without them (the red run of the test above).
+  const { CONFUSABLE, SKELETON_VERSION, skeleton, tokenText } = await import('../../src/text.js');
   // FNV-1a 32 over the JSON of the rows sorted by code point, written here apart from src/text.ts.
   const rows = Object.entries(CONFUSABLE).sort((a, b) => a[0].codePointAt(0)! - b[0].codePointAt(0)!);
   let h = 0x811c9dc5;
