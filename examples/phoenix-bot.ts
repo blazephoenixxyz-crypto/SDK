@@ -7,7 +7,7 @@
 //  as a bot.
 //
 //  Commands:
-//    /price [SYM]            → 1 WETH → SYM quote (default BZPX)
+//    /price [SYM]            → 1 WETH → SYM quote (default: the chain's dollar asset)
 //    /quote AMT IN OUT       → full quote: output, impact, gas + swap button
 //    /watch                  → stream every BlazePhoenix fill on the chat's chain
 //    /stop                   → stop the stream
@@ -518,8 +518,8 @@ bot.callbackQuery(/^slip:(.+)$/, async (ctx) => {
 });
 
 bot.command('price', async (ctx) => {
-  const sym = (ctx.match || 'BZPX').trim().toUpperCase();
   const ch = chainOf(ctx);
+  const sym = (ctx.match || (ch.sdk === 'robinhood' ? 'USDG' : 'USDC')).trim().toUpperCase();
   try {
     const q = await blaze.quote({
       chain: ch.sdk, tokenIn: 'WETH', tokenOut: await tokenRef(sym, ch.dex), amountIn: 10n ** 18n,
@@ -963,7 +963,7 @@ const KB: QA[] = [
     a: 'Price impact is the cost you cause yourself by trading against a finite pool — knowable before you sign. Slippage is the market moving after you sign, which the floor caps.',
     more: `${BRAND.site}/learn/price-impact-explained` },
   { keys: ['bzpx', 'token', 'tokenomics', 'supply'],
-    a: 'BZPX is the protocol token, deployed on Base. Staking it backs a live on-chain isSolvent() proof you can read yourself.',
+    a: 'BZPX is the protocol token on Base; its address is published at launch. Staking it backs a live on-chain isSolvent() proof you can read yourself.',
     more: `${BRAND.site}/solvency` },
   { keys: ['stake', 'staking', 'rewards', 'apr', 'yield'],
     a: 'Staking backs the protocol\'s solvency proof; the staking contract exposes isSolvent() on Base so anyone can verify it on-chain.',

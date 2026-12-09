@@ -279,7 +279,7 @@ export class BlazePhoenix {
       default: break;
     }
     throw new BlazeError('bad_request',
-      `${side}: "${ref}" is not a 0x address or a built-in symbol (ETH, WETH, ${chainId === 4663 ? 'USDG' : 'USDC'}, BZPX) on ${c.name} — pass the token address`);
+      `${side}: "${ref}" is not a 0x address or a built-in symbol (ETH, WETH, ${chainId === 4663 ? 'USDG' : 'USDC'}${c.bzpx ? ', BZPX' : ''}) on ${c.name} — pass the token address`);
   }
 
   // Read on every call, never remembered: a token's decimals() can change at the
