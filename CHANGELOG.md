@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased — BZPX token not pinned until launch
+
+- No chain pins a BZPX token address: `CHAINS[n].bzpx` is `undefined` everywhere, and the `BZPX`
+  symbol is refused with `bad_request` until the launch address is pinned. Pass the token address.
+
 ## Unreleased — usdValue: marginal price and price impact
 
 - `usdValue` adds `marginalUnitPrice`, `marginalUsdValue`, `marginalUsd`, `impactBps` and `reference`
@@ -372,8 +377,7 @@ the live contracts they read today are unchanged.
   code `min_implausible` instead of being raised silently; raise `slippageBps` when a lower
   minimum is intended. With `exact: true`, one above `exactOut` less the margin is refused
   with `min_above_exact`. These are the same rules the site's `/api/quote/decode` applies.
-- Base: `CHAINS[8453].bzpx` is the current BZPX token,
-  `0x053D75c00FdD571538492e3B1686Bd963a0911A7`. No staking engine is pinned, so `solvency()`
+- Base: `CHAINS[8453].bzpx` pinned the BZPX token address of that release. No staking engine is pinned, so `solvency()`
   answers `not_deployed` until one is.
 
 ## 1.1.0 — only pinned addresses are routed to by default

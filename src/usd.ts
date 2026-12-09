@@ -51,7 +51,7 @@ export const USD_LADDER_RUNGS = 4;
 
 export interface UsdValueRequest {
   chain?: ChainRef;
-  /** Address or built-in symbol (ETH, WETH, USDC/USDG, BZPX). */
+  /** Address or built-in symbol (ETH, WETH, USDC/USDG; BZPX where the chain pins it). */
   token: TokenRef;
   /** Amount in base units (bigint, or an integer string). The value depends on it: impact is included. */
   amountIn: bigint | string;
