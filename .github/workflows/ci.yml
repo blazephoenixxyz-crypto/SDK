@@ -18,3 +18,25 @@ jobs:
       - run: npm run typecheck
       - run: npm run build
       - run: npm test
+
+  # The viem peer range is ^X.Y.Z: run the offline suite on exactly X.Y.Z, the lowest viem a user may have.
+  # A floor set below a viem the SDK needs (for example 2.37.1, which drops the http transport's fetchFn and with it
+  # the RPC answer cap) turns this job red.
+  viem-floor:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - name: Install viem at the declared peer floor
+        run: |
+          floor=$(node -p "require('./package.json').peerDependencies.viem.replace(/^\\^/, '')")
+          echo "$floor" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "peer range is not ^X.Y.Z: $floor"; exit 1; }
+          npm install --no-save "viem@$floor"
+          got=$(node -p "require('viem/package.json').version")
+          echo "viem floor $floor, installed $got"
+          test "$got" = "$floor"
+      - run: npm test
