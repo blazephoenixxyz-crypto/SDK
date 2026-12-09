@@ -16,6 +16,7 @@ import { buildIndex, indexStatus, searchIndex, updateIndex, type Discovery, type
 import { HUB_KIND } from '../../src/find/onchain/scan.js';
 import { FileStore, materialize, MemoryStore, type CursorOp, type IndexOp, type IndexStore } from '../../src/find/onchain/store.js';
 import { MULTICALL3 } from '../../src/find/onchain/symbols.js';
+import { CONFUSABLE, SKELETON_VERSION, skeleton, tokenText } from '../../src/text.js';
 import { addr, FakeChain, factoryLog, v2Log, v3Log, word, type FakeChainOptions, type FakeLog } from './fake-rpc.js';
 
 const CHAIN = 8453;
@@ -1440,4 +1441,65 @@ test('[vector] the target\'s hash moves during a run whose walks stopped below i
   const d3 = await updateIndex({ chainId: CHAIN, rpc, store, hub: HUB });
   assert.deepEqual(await searchIndex({ chainId: CHAIN, store }, tk(5)), []);
   assert.deepEqual([d3.run?.errors, cov(d3, F3)?.logs, cov(d3, F3)?.toBlock, d3.complete], [[], 0, 1000, true]);
+});
+
+// Red on 0fe6f3c: a reading stored before the Unicode rows kept the skeleton keys of the older table (the Cherokee
+// symbol keyed as itself), searchIndex compared those stored keys, and a stored READ reading is never read again,
+// so neither the Cherokee ticker nor PEPE found the token, before or after an update.
+// OLD is main's skeleton('ᏢᎬᏢᎬ') (src/text.ts at 6580614, run with tsx): U+13E2 U+13AC U+13E2 U+13AC.
+// Mutant: symbols.ts keysOf `x.kv === SKELETON_VERSION` -> `true` (stored keys always trusted) -> tk(1) not found.
+// Mutant: symbols.ts keysOf the re-key from the stored text dropped (stale keys -> null) -> tk(1) not found before the update.
+// Mutant: index.ts step 7 `|| keysOf(x) === null` dropped -> the cut name of tk(2) is never read again and not found.
+// Mutant: symbols.ts keysOf the cut check dropped -> tk(2) is keyed from its cut name: unread 0, not read again, not found.
+// Mutant: index.ts discovery `|| keysOf(x) === null` dropped -> indexStatus counts tk(2) as read: unread 0.
+test('[vector] skeleton keys stored under an older table are keyed again, or read again where the text was cut', async () => {
+  const OLD = 'ᏢᎬᏢᎬ';
+  const long = `${OLD}${'A'.repeat(70)}`;
+  const logs = [v2Log(F2, tk(1), tk(2), pair(1), 300)];
+  const c = chain({ logs, counters: { [F2]: 1 }, tokens: { [tk(1)]: { symbol: { string: OLD }, name: { string: OLD } }, [tk(2)]: { symbol: { string: 'LONG' }, name: { string: long } } } });
+  const fresh = new MemoryStore();
+  await up(c, fresh);
+  assert.deepEqual((await searchIndex({ chainId: CHAIN, store: fresh }, 'PEPE')).map((m) => m.token), [tk(1)]);
+  assert.deepEqual((await searchIndex({ chainId: CHAIN, store: fresh }, `PEPE${'A'.repeat(70)}`)).map((m) => m.token), [tk(2)]);
+  // The same index as a FileStore written before the change: no key stamp, keys of the older table.
+  const old = (await fresh.load(CHAIN)).map((op) => {
+    if (op.o !== 'k') return op;
+    const { kv: _kv, ...k } = op as typeof op & { kv?: string };
+    return lc(op.token) === lc(tk(1)) ? { ...k, ks: OLD, kn: OLD } : { ...k, kn: long };
+  });
+  const dir = await mkdtemp(join(tmpdir(), 'bp-keys-'));
+  try {
+    const store = new FileStore(dir);
+    await store.append(CHAIN, old);
+    const find = async (q: string) => (await searchIndex({ chainId: CHAIN, store }, q)).map((m) => m.token);
+    assert.deepEqual(await find('PEPE'), [tk(1)]);
+    assert.deepEqual(await find(OLD), [tk(1)]);
+    // tk(2)'s stored name was cut at 64: its keys cannot be derived from it, so it counts as unread and is read once.
+    assert.equal((await indexStatus({ chainId: CHAIN, store })).tokens.unread, 1);
+    const calls = c.count('eth_call');
+    await up(c, store);
+    assert.equal(c.count('eth_call') - calls, 2);
+    assert.deepEqual(await find(`PEPE${'A'.repeat(70)}`), [tk(2)]);
+    assert.deepEqual(await find('PEPE'), [tk(1)]);
+    const again = c.count('eth_call');
+    await up(c, store);
+    assert.equal(c.count('eth_call') - again, 1);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+// Mutant: text.ts SKELETON_VERSION a fixed string (not derived from the rows) -> the hash below differs.
+// Mutant: text.ts SKELETON_VERSION hashes UTS39_ASCII alone (the hand rows left out) -> the hash below differs.
+test('[unit] SKELETON_VERSION is the hash of the table; keys made again from uncut stored text are the keys of the text read', () => {
+  // FNV-1a 32 over the JSON of the rows sorted by code point, written here apart from src/text.ts.
+  const rows = Object.entries(CONFUSABLE).sort((a, b) => a[0].codePointAt(0)! - b[0].codePointAt(0)!);
+  let h = 0x811c9dc5;
+  for (const ch of JSON.stringify(rows)) h = Math.imul(h ^ ch.codePointAt(0)!, 0x01000193) >>> 0;
+  assert.equal(SKELETON_VERSION, h.toString(16).padStart(8, '0'));
+  assert.ok(rows.length > 500, `rows: ${rows.length}`);
+  // Every row, invisible and compatibility characters, a surrogate pair, and the cut boundary (64 units).
+  const texts = [...Object.keys(CONFUSABLE), 'PE\u200BPE', '\uFF30\uFF25\uFF30\uFF25', ' \u13E2 x ', '\u{1D40F}EPE',
+    'A'.repeat(64), `${'A'.repeat(63)}\u{1D40F}`, 'A'.repeat(65)];
+  const differ = texts.filter((t) => { const s = tokenText(t); return !s.endsWith('\u2026') && skeleton(s) !== skeleton(t); });
+  assert.deepEqual(differ, []);
+  assert.ok(tokenText('A'.repeat(65)).endsWith('\u2026'));
 });

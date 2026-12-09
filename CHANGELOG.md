@@ -13,6 +13,10 @@
   one script outside Cyrillic, Greek and Armenian (Cherokee, Coptic and others) is now `suspicious`,
   and its skeleton is the ticker it copies, so `findToken` lists it next to the real one. The
   hand-written Cyrillic, Greek and Armenian rows are unchanged and take precedence.
+- A token reading in the on-chain index now carries `kv`, the hash of the table its skeleton keys were made with
+  (`SKELETON_VERSION`). A reading stored without it, or with another one, is keyed again from its stored symbol and
+  name; one whose text was cut at 64 characters is read again by the next `updateIndex`. A `FileStore` written before
+  this release finds the Cherokee ticker by both its own text and `PEPE` without being rebuilt.
 
 ## Unreleased — usdValue: marginal price and price impact
 

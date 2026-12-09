@@ -10,7 +10,7 @@ import { COUNTER_REQUIRED, COUNTERS, CREATION_EVENTS, HUB_CALLS } from './kinds.
 import { chainRpc, getBlock, Meter, MeterStop, resolveTarget, toHex, why, type ChainRpc, type StopReason, type Target } from './rpc.js';
 import { getLogs, HUB_KIND, cursorOp, opsOf, walk, type Source, type WalkResult } from './scan.js';
 import { defaultStore, FileStore, materialize, pushAll, type Cursor, type IndexOp, type IndexState, type IndexStore, type RunOp } from './store.js';
-import { callMany, MULTICALL3, PartialStop, readTexts, transportFailed, wordAddress, wordNumber, type Call, type TokenText } from './symbols.js';
+import { callMany, keysOf, MULTICALL3, PartialStop, readTexts, transportFailed, wordAddress, wordNumber, type Call, type TokenText } from './symbols.js';
 
 /** A source with more creation events than this is large: layer 1 covers only its recent window. */
 export const SMALL_SOURCE_MAX = 250_000;
@@ -135,7 +135,8 @@ export async function searchIndex(o: { chainId: number; store?: IndexStore }, qu
   const out: IndexMatch[] = [];
   for (const [t, venues] of st.byToken) {
     const tx = st.tokens.get(t);
-    if (isAddr ? t !== lc(q) : !(tx && (tx.ks === k || tx.kn === k))) continue;
+    const keys = tx ? keysOf(tx) : null;
+    if (isAddr ? t !== lc(q) : !(keys && (keys.ks === k || keys.kn === k))) continue;
     out.push({
       token: venues[0].tokens.find((a) => lc(a) === t) ?? (t as Address),
       symbol: tx?.symbol ?? null, name: tx?.name ?? null, status: tx?.status ?? 'UNREAD', readAtBlock: tx?.readAtBlock ?? null,
@@ -403,7 +404,7 @@ async function body(c: Ctx, hub: Address, t: Target, layer2: boolean) {
   if (!multicall) return;
   st = materialize(c.all);
   // A reading the transport failed is absent, not a value: it is read again; a revert or a non-string stays.
-  const unread = [...st.byToken.keys()].filter((k) => { const x = st.tokens.get(k); return k !== ZERO && (!x || transportFailed(x)); }) as Address[];
+  const unread = [...st.byToken.keys()].filter((k) => { const x = st.tokens.get(k); return k !== ZERO && (!x || transportFailed(x) || keysOf(x) === null); }) as Address[];
   const storeTexts = (texts: readonly TokenText[]) => append(c, texts.map((x) => ({ o: 'k' as const, ...x })));
   for (let i = 0; i < unread.length; i += SYMBOL_LOT) {
     let texts: TokenText[];
@@ -522,7 +523,7 @@ function discovery(st: IndexState, t: Target | null, run: Discovery['run'] | nul
     if (k === ZERO) continue;
     const x = st.tokens.get(k);
     // A reading the transport failed measured nothing: it is unread (read again next run), not failed.
-    if (!x || transportFailed(x)) unread++; else if (x.status === 'READ') symbolRead++; else symbolFailed++;
+    if (!x || transportFailed(x) || keysOf(x) === null) unread++; else if (x.status === 'READ') symbolRead++; else symbolFailed++;
   }
   const seenF = st.factories.size;
   const admitted = r?.factoryCount ?? null;

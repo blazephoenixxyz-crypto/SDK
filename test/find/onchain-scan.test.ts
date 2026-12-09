@@ -15,6 +15,7 @@ import { blockOf, COUNTERS, CREATION_EVENTS, decodeCreation, FACTORY_EVENT, HUB_
 import { getBlock, Meter, MeterStop, resolveTarget, why, type ChainRpc } from '../../src/find/onchain/rpc.js';
 import { cursorOp, getLogs, HUB_KIND, ONE_BLOCK_RETRIES, opsOf, walk, type Source } from '../../src/find/onchain/scan.js';
 import { callMany, decodeText, MAX_SUBCALLS, MULTICALL3, PartialStop, PinLost, readTexts, textOf, wordAddress, wordNumber, type Call, type TokenText } from '../../src/find/onchain/symbols.js';
+import { SKELETON_VERSION } from '../../src/text.js';
 import { FileStore, materialize, MemoryStore, type IndexOp } from '../../src/find/onchain/store.js';
 import { addr, FakeChain, factoryLog, hex, pad, v2Log, v3Log, word, type FakeLog } from './fake-rpc.js';
 
@@ -607,13 +608,13 @@ test('[vector] hostile token text: revert, no code, bytes32, 1 MB, Cyrillic impo
   assert.deepEqual(node.lots.flat().map((c) => c.callData), list.flatMap(() => [selectorOf('symbol()'), selectorOf('name()')]));
   const by = new Map(got.map((g) => [g.token, g]));
   assert.ok(got.every((g, i) => g.token === list[i] && g.readAtBlock === 77));
-  assert.deepEqual(by.get(T(1)), { token: T(1), status: 'FAILED', reason: 'symbol: reverted; name: reverted', symbol: null, name: null, ks: null, kn: null, readAtBlock: 77 });
-  assert.deepEqual(by.get(T(2)), { token: T(2), status: 'FAILED', reason: 'symbol: not a string; name: not a string', symbol: null, name: null, ks: null, kn: null, readAtBlock: 77 });
-  assert.deepEqual(by.get(T(3)), { token: T(3), status: 'READ', symbol: 'MKR', name: 'Maker', ks: 'MKR', kn: 'MAKER', readAtBlock: 77 });
+  assert.deepEqual(by.get(T(1)), { token: T(1), status: 'FAILED', reason: 'symbol: reverted; name: reverted', symbol: null, name: null, ks: null, kn: null, kv: SKELETON_VERSION, readAtBlock: 77 });
+  assert.deepEqual(by.get(T(2)), { token: T(2), status: 'FAILED', reason: 'symbol: not a string; name: not a string', symbol: null, name: null, ks: null, kn: null, kv: SKELETON_VERSION, readAtBlock: 77 });
+  assert.deepEqual(by.get(T(3)), { token: T(3), status: 'READ', symbol: 'MKR', name: 'Maker', ks: 'MKR', kn: 'MAKER', kv: SKELETON_VERSION, readAtBlock: 77 });
   assert.equal(by.get(T(4))!.symbol, `${'A'.repeat(64)}…`);
   assert.equal(by.get(T(4))!.name, 'Big');
   assert.deepEqual([by.get(T(5))!.symbol, by.get(T(5))!.ks, by.get(T(5))!.kn], ['USDС', 'USDC', 'USDCOIN']);
-  assert.deepEqual(by.get(T(6)), { token: T(6), status: 'READ', symbol: null, name: 'Name Only', ks: null, kn: 'NAMEONLY', readAtBlock: 77 });
+  assert.deepEqual(by.get(T(6)), { token: T(6), status: 'READ', symbol: null, name: 'Name Only', ks: null, kn: 'NAMEONLY', kv: SKELETON_VERSION, readAtBlock: 77 });
   assert.equal(by.get(T(7))!.status, 'FAILED');
   assert.equal(by.get(T(8))!.ks, 'USDC');
   assert.ok(!/[​‮]/.test(by.get(T(8))!.symbol!));

@@ -41,7 +41,17 @@ const HAND: Readonly<Record<string, string>> = {
 
 /** Letters above ASCII that render like an ASCII letter or digit: every one-to-one row of the Unicode
  *  confusables table (src/confusables.ts, generated), then the hand rows over it. */
-const CONFUSABLE: Readonly<Record<string, string>> = { ...UTS39_ASCII, ...HAND };
+export const CONFUSABLE: Readonly<Record<string, string>> = { ...UTS39_ASCII, ...HAND };
+
+/** The rules a stored skeleton key was made with: FNV-1a (32 bits, hex) of the CONFUSABLE rows sorted by code point.
+ *  A key stamped with another value was made by an older table and is not compared (src/find/onchain/symbols.ts keysOf). */
+export const SKELETON_VERSION: string = (() => {
+  let h = 0x811c9dc5;
+  for (const ch of JSON.stringify(Object.entries(CONFUSABLE).sort(([a], [b]) => a.codePointAt(0)! - b.codePointAt(0)!))) {
+    h = Math.imul(h ^ ch.codePointAt(0)!, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, '0');
+})();
 
 const SCRIPTS = ['Latin', 'Cyrillic', 'Greek', 'Armenian', 'Cherokee', 'Georgian', 'Coptic', 'Arabic', 'Hebrew', 'Han',
   'Hiragana', 'Katakana', 'Hangul', 'Thai', 'Devanagari'] as const;
