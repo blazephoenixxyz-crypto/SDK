@@ -46,6 +46,31 @@ test('[unit] lookalike: mixed scripts, hidden characters, compatibility forms, p
   assert.equal(tokenText('a‮b'), 'a b');
 });
 
+// Red on 6580614: U+0131 and U+00DF are Latin, NFKC-stable and outside CONFUSABLE, yet skeleton's upper case
+// reads them as ASCII I and SS, so the text read as an ASCII ticker with no reason given.
+// Mutant: drop the case-folding check in lookalike -> '\u0131NJ' and 'GLA\u00DF' are not suspicious, and the sweep lists U+00DF and U+0131.
+// Mutant: the check tests ch.toLowerCase() instead of the skeleton's upper case -> both are missed again.
+test('[unit] lookalike: a letter that upper case folds to ASCII is flagged, and every code point whose skeleton is ASCII is', () => {
+  const dotless = lookalike('\u0131NJ');
+  assert.equal(skeleton('\u0131NJ'), 'INJ');
+  assert.equal(dotless.suspicious, true);
+  assert.deepEqual(dotless.reasons, ['case folding: U+0131 reads as ASCII I']);
+  const sharp = lookalike('GLA\u00DF');
+  assert.equal(skeleton('GLA\u00DF'), 'GLASS');
+  assert.deepEqual(sharp.reasons, ['case folding: U+00DF reads as ASCII SS']);
+  // A non-ASCII letter that folds to a non-ASCII one is not reported here.
+  assert.deepEqual(lookalike('\u00E9').reasons, []);
+  // The sweep: any single code point above ASCII whose skeleton is ASCII letters or digits gets a reason.
+  const missed: string[] = [];
+  for (let cp = 0x80; cp <= 0x10ffff; cp++) {
+    if (cp >= 0xd800 && cp <= 0xdfff) continue;
+    const ch = String.fromCodePoint(cp);
+    const k = skeleton(ch);
+    if (k !== '' && /^[A-Z0-9]+$/.test(k) && !lookalike(ch).suspicious) missed.push(`U+${cp.toString(16).toUpperCase()}`);
+  }
+  assert.deepEqual(missed, []);
+});
+
 // Mutant: sameTicker counts every candidate (4) instead of those whose on-chain symbol reads as the query (3).
 test('[vector] three tokens use the ticker: the DYOR warning counts them, a name-only match is not counted', async () => {
   const toks: Record<string, FakeToken> = {};
