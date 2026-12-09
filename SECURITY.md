@@ -11,7 +11,7 @@ reproduce, and your assessment of severity. We aim to acknowledge a report withi
 
 The programme now focuses on the developer surfaces: the public API, the MCP
 server and agent surfaces, the SDK and the Hermes plugin. These four are in scope
-through the close on **4 December 2026, 23:59 UTC**. The campaign page,
+through the close on **12 December 2026, 23:59 UTC**. The campaign page,
 [blazephoenix.xyz/bounty](https://blazephoenix.xyz/bounty), carries the same list.
 
 | Surface | What is covered | Hunt for | Source |
