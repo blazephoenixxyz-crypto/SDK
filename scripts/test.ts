@@ -95,7 +95,7 @@ eq('arbitrum-one', resolveChain('arbitrum-one'), 42161);
 eq('robinhood numeric', resolveChain('4663'), 4663);
 check('unknown chain throws', (() => { try { resolveChain('solana'); return false; } catch { return true; } })());
 eq('robinhood dollar asset is USDG', CHAINS[4663].usdc, '0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168');
-eq('base BZPX is the current token', CHAINS[8453].bzpx, '0x053D75c00FdD571538492e3B1686Bd963a0911A7');
+check('no BZPX token pinned on any chain until launch', Object.values(CHAINS).every((c) => c.bzpx === undefined));
 check('no staking engine pinned on any chain', Object.values(CHAINS).every((c) => c.staking === undefined));
 eq('fee bps', FEE_BPS, 28);
 

@@ -183,7 +183,8 @@ Pure helpers (no RPC): `buildApproveTx`, `buildWrapTx`, `buildUnwrapTx`, `permit
 `decodeBlazeError`, `toBaseUnits`, `fromBaseUnits`, `deepLink`, `usdFromVias`.
 
 Tokens: `0x` addresses, or the universal symbols `ETH` (native), `WETH`, `USDC` (the chain's
-dollar asset — USDG on Robinhood), `BZPX`. Anything else: pass the address. The SDK never
+dollar asset — USDG on Robinhood), and `BZPX` once its address is pinned at launch (until then it
+is refused with `bad_request`). Anything else: pass the address. The SDK never
 guesses a token from a ticker.
 
 ## USD value
