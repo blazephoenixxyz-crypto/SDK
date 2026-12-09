@@ -2,6 +2,7 @@
 // characters a reader cannot see, or copy a ticker with letters from another script that look
 // the same. visibleText and tokenText are ported from blazephoenix-mcp src/text.ts (main);
 // lookalike is new here.
+import { UTS39_ASCII } from './confusables.js';
 
 /** What a reader cannot see, removed from any string. "Cannot see" is Unicode properties, not a
  *  list: control characters (Cc), format characters (Cf), every default-ignorable code point and
@@ -22,9 +23,9 @@ export function tokenText(s: unknown, max = 64): string {
   return t.length > max ? `${t.slice(0, max).replace(/\p{Cs}$/u, '')}…` : t;
 }
 
-/** Letters of other scripts that render like an ASCII letter or digit (a subset of the Unicode
- *  confusables table: the Cyrillic, Greek and Armenian forms used to copy tickers). */
-const CONFUSABLE: Readonly<Record<string, string>> = {
+/** Cyrillic, Greek and Armenian forms used to copy tickers, written by hand: each maps to the letter
+ *  it copies (a Cyrillic I to 'I'), where the Unicode table may give another prototype. These rows win. */
+const HAND: Readonly<Record<string, string>> = {
   // Cyrillic
   '\u0430': 'a', '\u0432': 'b', '\u0435': 'e', '\u043A': 'k', '\u043C': 'm', '\u043D': 'h', '\u043E': 'o', '\u0440': 'p', '\u0441': 'c', '\u0442': 't',
   '\u0443': 'y', '\u0445': 'x', '\u0455': 's', '\u0456': 'i', '\u0458': 'j', '\u0501': 'd', '\u051B': 'q', '\u051D': 'w', '\u04BB': 'h', '\u04CF': 'l',
@@ -37,6 +38,10 @@ const CONFUSABLE: Readonly<Record<string, string>> = {
   // Armenian
   '\u0585': 'o', '\u057D': 'u', '\u0581': 'g', '\u0570': 'h', '\u0578': 'n', '\u054F': 'S', '\u0555': 'O',
 };
+
+/** Letters above ASCII that render like an ASCII letter or digit: every one-to-one row of the Unicode
+ *  confusables table (src/confusables.ts, generated), then the hand rows over it. */
+const CONFUSABLE: Readonly<Record<string, string>> = { ...UTS39_ASCII, ...HAND };
 
 const SCRIPTS = ['Latin', 'Cyrillic', 'Greek', 'Armenian', 'Cherokee', 'Georgian', 'Coptic', 'Arabic', 'Hebrew', 'Han',
   'Hiragana', 'Katakana', 'Hangul', 'Thai', 'Devanagari'] as const;

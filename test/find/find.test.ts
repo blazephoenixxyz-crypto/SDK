@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { findToken, impactBps, reach, lookalike, skeleton, tokenText, WARNINGS, type DepthRung } from '../../src/find/index.js';
 import { decodeFunctionData, encodeFunctionResult, parseAbi, type Address, type Hex } from 'viem';
 import type { BlazePhoenix } from '../../src/client.js';
+import { UTS39_ASCII } from '../../src/confusables.js';
 import { addr, dexPair, fakeFetch, fakeReader, hashOf, USDC, WETH, type FakeToken } from './fake.js';
 
 const E18 = 10n ** 18n;
@@ -20,7 +21,7 @@ const lower = (a: string) => a.toLowerCase();
 /** The fake's constant-product quote, recomputed here as an oracle independent of src/find. */
 const cp = (rt: bigint, rp: bigint, x: bigint) => (rp * x) / (rt + x);
 
-// Mutant: drop the Cyrillic rows of CONFUSABLE -> impostor not suspicious and not proposed (skeleton differs).
+// Mutant: drop the Cyrillic rows of both HAND and UTS39_ASCII -> impostor not suspicious and not proposed (skeleton differs).
 // Mutant: matchesQuery compares tokenText instead of skeleton -> the impostor is never listed.
 test('[vector] a Cyrillic impostor of the ticker is listed, flagged, and the real one is not flagged', async () => {
   const real = addr(0x1001), fake = addr(0x1002);
@@ -32,6 +33,44 @@ test('[vector] a Cyrillic impostor of the ticker is listed, flagged, and the rea
   assert.match(imp.lookalike.symbol!.reasons.join('|'), /confusable letters: U\+0420 U\+0415 U\+0420 U\+0415 look like ASCII PEPE/);
   assert.equal(r.candidates.find((c) => c.address === real)!.lookalike.suspicious, false);
   assert.equal(r.candidates[0].address, real);
+});
+
+// Red on 6580614: a ticker written in one script outside Cyrillic, Greek and Armenian (Cherokee U+13E2 U+13AC
+// read as P E) is one script, NFKC-stable and outside the hand rows, so it was not suspicious and its
+// skeleton was not the ticker it copies.
+// Mutant: CONFUSABLE = HAND (the generated rows dropped) -> the Cherokee impostor is not suspicious and not listed.
+// Mutant (scripts/gen-confusables.mjs): keep the prototype 'l' for an upper-case letter -> skeleton of U+2C92 N J is LNJ.
+// Mutant: drop the hand row U+0432 -> its skeleton is not B.
+test('[vector] a Cherokee impostor of the ticker is listed and flagged; the Unicode rows keep the hand rows', async () => {
+  const cherokee = 'ᏢᎬᏢᎬ';
+  assert.equal(skeleton(cherokee), 'PEPE');
+  assert.deepEqual(lookalike(cherokee).scripts, ['Cherokee']);
+  assert.deepEqual(lookalike(cherokee).reasons, ['confusable letters: U+13E2 U+13AC U+13E2 U+13AC look like ASCII PEPE']);
+  // Coptic, and an upper-case letter whose Unicode prototype is 'l' reads as I.
+  assert.equal(skeleton('Ⲣ'), 'P');
+  assert.equal(skeleton('ⲒNJ'), 'INJ');
+  // Hand rows where the Unicode table gives another prototype: Cyrillic I and ve.
+  assert.equal(skeleton('ІNJ'), 'INJ');
+  assert.equal(skeleton('в'), 'B');
+  const real = addr(0x1101), fake = addr(0x1102);
+  const { reader } = fakeReader({ [lower(real)]: tok('PEPE', venue(0x2101, 0, 1_000_000n)), [lower(fake)]: tok(cherokee, venue(0x2102, 0, 1_000n)) });
+  const r = await findToken({ sources: 'centralized', query: 'PEPE', chainId: 8453, reader, fetch: fakeFetch({ cg: { coins: [], details: {} }, dex: { pairs: [dexPair(real, 'PEPE'), dexPair(fake, cherokee)] } }) });
+  const imp = r.candidates.find((c) => c.address === fake);
+  assert.ok(imp, 'impostor listed');
+  assert.equal(imp.lookalike.suspicious, true);
+  assert.equal(r.candidates.find((c) => c.address === real)!.lookalike.suspicious, false);
+  assert.equal(r.candidates[0].address, real);
+});
+
+// Mutant (scripts/gen-confusables.mjs): keep NFKC-unstable code points -> the shape check names them.
+// Mutant: lookalike's confusable reason reads HAND instead of CONFUSABLE -> the sweep lists every generated row.
+test('[unit] the generated Unicode rows: one code point above ASCII to one ASCII letter or digit, each one flagged', () => {
+  const keys = Object.keys(UTS39_ASCII);
+  assert.ok(keys.length > 500, `rows: ${keys.length}`);
+  const bad = keys.filter((k) => [...k].length !== 1 || k.codePointAt(0)! <= 0x7f || k.normalize('NFKC') !== k || !/^[A-Za-z0-9]$/.test(UTS39_ASCII[k]!));
+  assert.deepEqual(bad, []);
+  const unflagged = keys.filter((k) => !lookalike(k).reasons.some((x) => x.startsWith('confusable letters')));
+  assert.deepEqual(unflagged, []);
 });
 
 // Mutants: scripts.length > 2 (mixed), drop the hidden-characters check, drop the NFKC check.
