@@ -11,7 +11,8 @@
   and no sale is simulated unless `xray` is passed; the X-Ray's default X and Y are derived from the
   input, and passing your own keeps a token from singling them out at tiers A and B (at tier C the
   buyer and seller are Multicall3). The finder's X-Ray is not run when `decimals()` or every depth
-  size went unread; each candidate's `xray` says so.
+  size went unread: `xray` is absent when `decimals()` was not read and is `{ error }` when no size
+  was measured.
 - `examples/phoenix-bot.ts` no longer calls `blazephoenix.xyz/api/xray`, a route the site does not
   serve: `/scan` opens the site's X-Ray tab (a web app button in a private chat, a URL button in a
   group), and a failed reply stays in the handler. Tests keep that route out of the examples and run
