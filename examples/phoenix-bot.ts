@@ -754,16 +754,22 @@ bot.command('scan', async (ctx) => {
   }
   const ch = chainOf(ctx);
   // The site serves no X-Ray API: the scan runs in its X-Ray tab, in the reader's browser.
-  await ctx.reply(
-    card(`${esc(token, 42)} · X-Ray · ${ch.label}`,
-      `Open the X-Ray for this token on ${ch.label}.\n\n${linksFooter}`,
-      'Not a verdict on the project — the arithmetic, so you can decide.'),
-    {
-      ...HTML,
-      reply_markup: new InlineKeyboard()
-        .webApp('🔍 Full scan', `${BRAND.site}/?tab=xray&chain=${ch.sdk}&token=${token}`),
-    },
-  );
+  // Telegram allows web_app buttons in private chats only, so a group gets a URL button.
+  const scanUrl = `${BRAND.site}/?tab=xray&chain=${ch.sdk}&token=${token}`;
+  const kb = ctx.chat?.type === 'private'
+    ? new InlineKeyboard().webApp('🔍 Full scan', scanUrl)
+    : new InlineKeyboard().url('🔍 Full scan', scanUrl);
+  // A failed reply stays in this handler: an error that escapes stops polling for every chat.
+  try {
+    await ctx.reply(
+      card(`${esc(token, 42)} · X-Ray · ${ch.label}`,
+        `Open the X-Ray for this token on ${ch.label}.\n\n${linksFooter}`,
+        'Not a verdict on the project — the arithmetic, so you can decide.'),
+      { ...HTML, reply_markup: kb },
+    );
+  } catch (e) {
+    await ctx.reply(`scan unavailable: ${esc((e as Error).message, 120)}`).catch(() => undefined);
+  }
 });
 
 // ── live fill stream (on-chain events, no backend) ──────────────────────────
