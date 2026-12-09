@@ -426,13 +426,16 @@ async function scanSources(
   // target, so nothing above asOfBlock stays searchable. Every cursor, not only these sources: a factory
   // whose Factory_ log goes with the Hub's cut would otherwise keep its venues in the store.
   const cut: IndexOp[] = [];
-  for (const k of materialize(c.all).cursors.values()) {
+  const st0 = materialize(c.all);
+  for (const k of st0.cursors.values()) {
     if (k.from > k.to || k.to <= t.target) continue;
     cut.push({ o: 'd', source: k.source, after: t.target }, cursorOp({ address: k.source, kind: k.kind }, Math.min(k.from, t.target + 1), t.target, t.hash, k.large));
   }
   // The token text read above the target goes with them: a venue kept below it must not match a symbol read in a
-  // block that is no longer part of the snapshot.
-  if (cut.length > 0) cut.push({ o: 't', after: t.target });
+  // block that is no longer part of the snapshot. With no cursor to cut too: a run whose walks stopped below its
+  // target still read text at the target, and the next run's target may be lower. The text read at or below the
+  // target stays; the dropped tokens are unread, and the text step reads them again.
+  if (cut.length > 0 || [...st0.tokens.values()].some((x) => x.readAtBlock > t.target)) cut.push({ o: 't', after: t.target });
   await append(c, cut);
   const st = materialize(c.all);
   const cur = (s: Source): Cursor | undefined => st.cursors.get(lc(s.address));
