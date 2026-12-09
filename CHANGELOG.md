@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased — declared X-Ray limits; find labels in llms.txt; the bot example
+
+- `TIER_LIMITS.A` names the fixed gas of each simulated call (a Router sale 3,000,000): a sale that
+  needs more reads as a failed sale and is CONDEMN at tier A. A test pins the number to `stepGas`.
+- `TIER_LIMITS.A` and `.C` name that no direct sale to the pair is run: a Router sale that fails
+  there is CONDEMN with the direct sale not measured.
+- `llms.txt`: the "most liquid" label is given only when the first candidate's depth was measured,
+  and no sale is simulated unless `xray` is passed; the X-Ray's default X and Y are derived from the
+  input, and passing your own keeps a token from singling them out.
+- `examples/phoenix-bot.ts` no longer calls `blazephoenix.xyz/api/xray`, a route the site does not
+  serve: `/scan` opens the site's X-Ray tab. A test keeps that route out of the examples.
+
 ## Unreleased — lookalike: letters that upper case reads as ASCII
 
 - `lookalike` gives the reason `case folding: U+0131 reads as ASCII I` for a letter outside ASCII that

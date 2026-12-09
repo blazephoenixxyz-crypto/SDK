@@ -551,15 +551,11 @@ bot.command('price', async (ctx) => {
 // context. Buttons are URL-only (Telegram forbids web_app buttons in groups),
 // so the card works posted anywhere, and every quick-buy still opens the trade
 // in the READER's own wallet. A "Share" button forwards it via inline mode.
-async function xrayOf(sdkChain: string, token: string): Promise<any | null> {
-  try {
-    const res = await fetch(
-      `https://blazephoenix.xyz/api/xray?chain=${sdkChain}&token=${encodeURIComponent(token)}`,
-      { signal: AbortSignal.timeout(12_000) },
-    );
-    const j = await res.json() as any;
-    return j?.ok ? j : null;
-  } catch { return null; }
+// blazephoenix.xyz serves no X-Ray API: the X-Ray runs in the site's own tab (the
+// /scan button) or on YOUR node through @blazephoenix/sdk/xray. Until you wire
+// one of those in, the card and /hot carry no X-Ray line rather than a made-up one.
+async function xrayOf(_sdkChain: string, _token: string): Promise<any | null> {
+  return null;
 }
 
 async function sendTokenCall(ctx: any, sym: string, chainKey?: string) {
@@ -757,32 +753,17 @@ bot.command('scan', async (ctx) => {
     return ctx.reply('that does not look like a token address or symbol');
   }
   const ch = chainOf(ctx);
-  try {
-    const res = await fetch(
-      `https://blazephoenix.xyz/api/xray?chain=${ch.sdk}&token=${encodeURIComponent(token)}`,
-      { signal: AbortSignal.timeout(12_000) },
-    );
-    const j = await res.json() as any;
-    if (!j?.ok) return ctx.reply(`scan failed: ${esc(j?.error ?? 'unknown', 120)}`);
-    const s = j.summary ?? {};
-    await ctx.reply(
-      card(
-        `${esc(j.token?.symbol ?? token, 24)} · pool X-Ray · ${ch.label}`,
-        `advertised <b>${usd(s.reportedLiquidityUsd)}</b> · real <b>${usd(s.realLiquidityUsd)}</b>\n`
-        + `phantom <b>${s.phantomPct ?? '?'}%</b> · max safe trade ${usd(s.maxSafeTradeUsd)}\n`
-        + `reading: <code>${esc(s.verdict ?? 'insufficient_data', 24)}</code>`
-        + `\n\n${linksFooter}`,
-        'Not a verdict on the project — the arithmetic, so you can decide.',
-      ),
-      {
-        ...HTML,
-        reply_markup: new InlineKeyboard()
-          .webApp('🔍 Full scan', `${BRAND.site}/?tab=xray&chain=${ch.sdk}&token=${token}`),
-      },
-    );
-  } catch (e) {
-    await ctx.reply(`scan unavailable: ${esc((e as Error).message, 120)}`);
-  }
+  // The site serves no X-Ray API: the scan runs in its X-Ray tab, in the reader's browser.
+  await ctx.reply(
+    card(`${esc(token, 42)} · X-Ray · ${ch.label}`,
+      `Open the X-Ray for this token on ${ch.label}.\n\n${linksFooter}`,
+      'Not a verdict on the project — the arithmetic, so you can decide.'),
+    {
+      ...HTML,
+      reply_markup: new InlineKeyboard()
+        .webApp('🔍 Full scan', `${BRAND.site}/?tab=xray&chain=${ch.sdk}&token=${token}`),
+    },
+  );
 });
 
 // ── live fill stream (on-chain events, no backend) ──────────────────────────

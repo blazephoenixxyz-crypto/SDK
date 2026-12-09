@@ -120,6 +120,13 @@ console.log('no shipped RPC');
   const elsewhere = walk('src').filter((f) => f.endsWith('.ts') && f !== 'thirdParty.ts')
     .filter((f) => /stockguard\.dev|proofofstock\.com/i.test(readFileSync(join('src', f), 'utf8')));
   check('third-party hosts appear only in src/thirdParty.ts', elsewhere.length === 0, elsewhere.join(', '));
+  // 7049: the examples call no blazephoenix.xyz/api/xray route; the site serves no X-Ray API (GET answers 404).
+  // Red on 8fd5c38: examples/phoenix-bot.ts fetched it twice (the token card and /scan).
+  // Mutant: put either fetch back -> red.
+  const exHits = readdirSync('examples').filter((f) => f.endsWith('.ts'))
+    .flatMap((f) => readFileSync(join('examples', f), 'utf8').split('\n')
+      .map((l, i) => (/blazephoenix\.xyz\/api\/xray(?!\/)/.test(l) ? `${f}:${i + 1}` : null)).filter((x) => x !== null));
+  check('examples call no blazephoenix.xyz/api/xray route', exHits.length === 0, exHits.join(', '));
   check('rpc_required when no RPC is configured', true);
   await throwsCode('a client without rpc refuses on-chain calls (rpc_required)',
     () => new BlazePhoenix({ registry: { mode: 'embedded' } }).quote({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 1n }), 'rpc_required');

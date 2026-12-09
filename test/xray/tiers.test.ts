@@ -76,3 +76,21 @@ test('decision 12: a token-call error after a good probe never moves the rung', 
   assert.equal(r.status, 'NOT_MEASURED');
   assert.equal(r.probes.length, 1);
 });
+
+// 6226 and 6127: what tier A and C do not measure is in their declared limits, next to every result.
+// Red on 8fd5c38: TIER_LIMITS.A named neither the fixed gas of a sale nor the missing direct sale to the pair; .C not the latter.
+// Mutant: drop the gas line from TIER_LIMITS.A -> red. Mutant: the line quotes a gas other than stepGas of a call -> red.
+// Mutant: drop the direct-sale line from TIER_LIMITS.A or .C -> red.
+test('TIER_LIMITS: tier A declares the fixed gas of a sale (stepGas parity); tiers A and C declare that no direct sale to the pair is run', async () => {
+  const { TIER_LIMITS, stepGas } = await import('../../src/xray/tiers.js');
+  const g = stepGas({ id: 'sell', kind: 'call' }) as bigint;
+  assert.equal(typeof g, 'bigint');
+  const gas = (TIER_LIMITS.A as string[]).filter((l) => /fixed gas/.test(l));
+  assert.equal(gas.length, 1, 'one gas line in A');
+  assert.ok(gas[0].includes(g.toLocaleString('en-US')), `the line quotes stepGas of a call (${g})`);
+  assert.ok(/CONDEMN/.test(gas[0]), 'it names the verdict it errs toward');
+  for (const t of ['A', 'C'] as const) {
+    assert.equal((TIER_LIMITS[t] as string[]).filter((l) => /no direct sale to the pair/.test(l)).length, 1, t);
+  }
+  assert.ok(!(TIER_LIMITS.B as string[]).some((l) => /no direct sale to the pair/.test(l)), 'B is not given the A/C line');
+});
