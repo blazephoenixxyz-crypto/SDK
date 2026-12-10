@@ -39,9 +39,21 @@ const HAND: Readonly<Record<string, string>> = {
   '\u0585': 'o', '\u057D': 'u', '\u0581': 'g', '\u0570': 'h', '\u0578': 'n', '\u054F': 'S', '\u0555': 'O',
 };
 
+/** A Cherokee small letter (U+AB70-ABBF, U+13F8-13FD) is its capital drawn small, and the Unicode table maps some
+ *  capitals and some small letters: a row for one case is written for the other, so a ticker and its lower-case form
+ *  keep one skeleton. A row the table has stays. */
+const CHEROKEE_CASE: Readonly<Record<string, string>> = (() => {
+  const rows: Record<string, string> = {};
+  for (const [k, v] of Object.entries(UTS39_ASCII)) {
+    if (!/\p{Script=Cherokee}/u.test(k)) continue;
+    for (const p of [k.toLowerCase(), k.toUpperCase()]) if (p !== k && UTS39_ASCII[p] === undefined) rows[p] = v;
+  }
+  return rows;
+})();
+
 /** Letters above ASCII that render like an ASCII letter or digit: every one-to-one row of the Unicode
- *  confusables table (src/confusables.ts, generated), then the hand rows over it. */
-export const CONFUSABLE: Readonly<Record<string, string>> = { ...UTS39_ASCII, ...HAND };
+ *  confusables table (src/confusables.ts, generated), the Cherokee case rows, then the hand rows over them. */
+export const CONFUSABLE: Readonly<Record<string, string>> = { ...UTS39_ASCII, ...CHEROKEE_CASE, ...HAND };
 
 /** The rules a stored skeleton key was made with: FNV-1a (32 bits, hex) of the CONFUSABLE rows sorted by code point.
  *  A key stamped with another value was made by an older table and is not compared (src/find/onchain/symbols.ts keysOf). */

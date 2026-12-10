@@ -1504,3 +1504,31 @@ test('[unit] SKELETON_VERSION is the hash of the table; keys made again from unc
   assert.deepEqual(differ, []);
   assert.ok(tokenText('A'.repeat(65)).endsWith('\u2026'));
 });
+
+// Red on aa03955: the generated rows map Cherokee capitals (U+13E2 U+13AC read as P E) but not their small letters
+// (U+ABB2 U+AB7C), and skeleton maps before it upper-cases, so a ticker and the same ticker in the other case had two
+// skeletons: searchIndex missed the token from a query in the other case, both ways.
+// Mutant: text.ts CONFUSABLE without the Cherokee case rows -> the small-letter token is not found by the capital query.
+// Mutant: text.ts Cherokee case rows from capital to small only -> U+AB81 (read as r) and its capital U+13B1 keep two skeletons.
+test('[vector] a Cherokee ticker and its lower-case form have one skeleton; search finds each from the other', async () => {
+  const { skeleton } = await import('../../src/text.js');
+  const UP = 'ᏢᎬᏢᎬ', LOW = 'ꮲꭼꮲꭼ';
+  assert.equal(LOW.toUpperCase(), UP);
+  const logs = [v2Log(F2, tk(1), tk(2), pair(1), 300)];
+  const c = chain({ logs, counters: { [F2]: 1 }, tokens: { [tk(1)]: { symbol: { string: UP }, name: { string: 'Up' } }, [tk(2)]: { symbol: { string: LOW }, name: { string: 'Low' } } } });
+  const store = new MemoryStore();
+  await up(c, store);
+  const find = async (q: string) => (await searchIndex({ chainId: CHAIN, store }, q)).map((m) => m.token).sort();
+  const both = [tk(1), tk(2)].sort();
+  assert.deepEqual([await find(LOW), await find(UP)], [both, both]);
+  assert.deepEqual(await find('pepe'), both);
+  // Every Cherokee letter, capital (U+13A0-13F5) against its small letter (U+AB70-ABBF, U+13F8-13FD): one skeleton.
+  const split: string[] = [];
+  for (let cp = 0x13a0; cp <= 0x13f5; cp++) {
+    const cap = String.fromCodePoint(cp), small = cap.toLowerCase();
+    if (small !== cap && skeleton(small) !== skeleton(cap)) split.push(`U+${cp.toString(16).toUpperCase()}`);
+  }
+  assert.deepEqual(split, []);
+  // The hand rows are unchanged, case-split where the shapes differ: Greek nu reads v, capital Nu reads N.
+  assert.deepEqual([skeleton('ν'), skeleton('Ν'), skeleton('в'), skeleton('ІNJ')], ['V', 'N', 'B', 'INJ']);
+});
