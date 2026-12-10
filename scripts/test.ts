@@ -3028,7 +3028,7 @@ console.log('thirdParty');
         check(`tp golden request carries nothing of the caller ${c.name}`, bad.length === 0, bad.join(','));
         eq(`tp golden request init is the signal, the User-Agent and redirect: error ${c.name}`,
           [Object.keys(reqs[0]?.init ?? {}), reqs[0]?.init.headers, reqs[0]?.init.signal instanceof AbortSignal, reqs[0]?.init.redirect],
-          [['signal', 'headers', 'redirect'], { 'user-agent': 'BlazePhoenix/1.9.0 (sdk)' }, true, 'error']);
+          [['signal', 'headers', 'redirect'], { 'user-agent': 'BlazePhoenix/1.10.0 (sdk)' }, true, 'error']);
       }
     }
   }
@@ -3055,13 +3055,13 @@ console.log('thirdParty');
   {
     const addr = '0xb200000000000000000000C2e324d24d7eEcd1fb';
     const pkg = JSON.parse(readFileSync('package.json', 'utf8')).version;
-    eq('tp user-agent version equals package.json', [tp.USER_AGENT, tp.USER_AGENT === `BlazePhoenix/${pkg} (sdk)`], ['BlazePhoenix/1.9.0 (sdk)', true]);
+    eq('tp user-agent version equals package.json', [tp.USER_AGENT, tp.USER_AGENT === `BlazePhoenix/${pkg} (sdk)`], ['BlazePhoenix/1.10.0 (sdk)', true]);
     const shape = (r: Req) => [Object.keys(r.init), r.init.headers ?? null, r.init.redirect, r.init.referrerPolicy ?? null];
     const node = [served(golden.stockguard.cases[0].response), served(golden.proofofstock.cases[0].response)];
     await tp.stockGuardNav({ chainId: 8453, address: addr, fetch: node[0]!.fetch });
     await tp.proofOfStockIssuer({ chainId: 8453, address: addr, fetch: node[1]!.fetch });
     eq('tp user-agent node: init is exactly signal + user-agent + redirect: error', node.flatMap((x) => x.reqs.map(shape)),
-      Array(2).fill([['signal', 'headers', 'redirect'], { 'user-agent': 'BlazePhoenix/1.9.0 (sdk)' }, 'error', null]));
+      Array(2).fill([['signal', 'headers', 'redirect'], { 'user-agent': 'BlazePhoenix/1.10.0 (sdk)' }, 'error', null]));
     const g = globalThis as { document?: unknown };
     const had = 'document' in g;
     g.document = {};

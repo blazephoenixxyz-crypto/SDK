@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased — simulate reads the allowance; the 0.1% floor names what it leaves out
+## 1.10.0 — lookalike confusables table; simulate reads the allowance; usdValue price impact
+
+### simulate reads the allowance; the 0.1% floor names what it leaves out
 
 - `simulate(plan, from)` reads the allowance of `from` for the Router when it runs, for any plan
   with an approval step. Before, it took `plan.approval.current` from when the plan was built: a
@@ -12,7 +14,7 @@
 - `findToken` returns `belowFloorAddresses`: the proposed addresses under 0.1% of the deepest
   pre-filter measure, deepest first, one per `discovery.belowFloor`. Before, they were only counted.
 
-## Unreleased — declared X-Ray limits; find labels in llms.txt; the bot example
+### declared X-Ray limits; find labels in llms.txt; the bot example
 
 - `TIER_LIMITS.A` names the fixed gas of each simulated call (a Router sale 3,000,000; after an
   intrinsic-gas retry, a share of the block gas limit): a sale that needs more reads as a failed
@@ -31,19 +33,19 @@
   group), and a failed reply stays in the handler. Tests keep that route out of the examples and run
   the `/scan` handler on stubs.
 
-## Unreleased — lookalike: letters that upper case reads as ASCII
+### lookalike: letters that upper case reads as ASCII
 
 - `lookalike` gives the reason `case folding: U+0131 reads as ASCII I` for a letter outside ASCII that
   `skeleton`'s upper case turns into ASCII letters (U+0131 as `I`, U+00DF as `SS`). Before, such a
   symbol had an ASCII skeleton and `suspicious: false`. A test sweeps every code point: one whose
   skeleton is ASCII letters or digits always has a reason.
 
-## Unreleased — BZPX token not pinned until launch
+### BZPX token not pinned until launch
 
 - No chain pins a BZPX token address: `CHAINS[n].bzpx` is `undefined` everywhere, and the `BZPX`
   symbol is refused with `bad_request` until the launch address is pinned. Pass the token address.
 
-## Unreleased — lookalike: Georgian Mtavruli and Mkhedruli share their rows
+### lookalike: Georgian Mtavruli and Mkhedruli share their rows
 
 - A Unicode confusables row for a Georgian Mkhedruli letter now holds for its Mtavruli capital, and the
   other way round (3 rows added: U+1CA7 reads `y`, U+10D5 reads `3`, U+10F7 reads `2`), as the Cherokee
@@ -52,7 +54,7 @@
   cases differently and keep the table's rows as they are. `SKELETON_VERSION` changes with the table, so
   an index reading stored before this release is keyed again from its stored symbol and name.
 
-## Unreleased — lookalike: the Unicode confusables table
+### lookalike: the Unicode confusables table
 
 - `lookalike` and `skeleton` read every one-to-one row of Unicode `confusables.txt` 18.0.0 in which
   one code point above ASCII reads as one ASCII letter or digit (594 rows, `src/confusables.ts`,
@@ -70,7 +72,7 @@
   `run.stopped`: check them after each update. A `FileStore` written before
   this release finds the Cherokee ticker by both its own text and `PEPE` without being rebuilt.
 
-## Unreleased — usdValue: marginal price and price impact
+### usdValue: marginal price and price impact
 
 - `usdValue` adds `marginalUnitPrice`, `marginalUsdValue`, `marginalUsd`, `impactBps` and `reference`
   (the reference ladder). `usdValue` / `usd` keep their meaning: the exit value of the amount.
@@ -81,47 +83,47 @@
   ladder needs it from the first); one when `decimals()` fails and the direct route touches no other
   token. The bound stays at most 4.
 
-### quote: every call returns its own copy
+#### quote: every call returns its own copy
 
 - `quote` returned the cached `Quote` object itself, on a cache hit and to every caller sharing
   one in-flight read: a caller that wrote into it (a hop, `amountOut`) changed the next quote of
   another caller for up to `cacheTtlMs`. Every call now returns its own copy (`structuredClone`),
   as it did before the copy was dropped in an unrelated change.
-### usdValue: a leg the Router would not execute, or off its tokens, is not measured
+#### usdValue: a leg the Router would not execute, or off its tokens, is not measured
 
 - A via leg whose `previewPlan` answers `canExecute: false`, or whose route does not run from the
   leg's `tokenIn` to its `tokenOut` through chained hops, is now `'not measured'` with its reason;
   before, its `netOut` was measured and could set `usdValue` (the minimum over the vias).
 - `UsdLegReading.canExecute` (new, optional): `usdFromVias` refuses a leg with `canExecute: false`;
   readings without the field are measured as before.
-### verifySwapExactIn and phoenixCheck fail closed on malformed input
+#### verifySwapExactIn and phoenixCheck fail closed on malformed input
 
 - `verifySwapExactIn` refuses (`calldata_mismatch`) when `minOutAtLeast` is missing or not a bigint.
   `bigint < undefined` is false, so bytes with a 1 wei minimum verified when the floor was absent.
 - `phoenixCheck` blocks unless `canExecute === true` (verdict and `priceImpact.verdict`): a caller-built
   Preview with `canExecute: 'false'` or `1` was truthy and came back `ok`. The execution check's
   reverted-dry-run branch reads it the same way (`blocked`, not `danger`).
-### Third-party signals: provider text is sanitized and capped
+#### Third-party signals: provider text is sanitized and capped
 
 - `stockGuardNav` and `proofOfStockIssuer` pass every provider string through `tokenText`: invisible
   and control characters (bidi overrides included) become a space, line breaks and runs of spaces
   collapse to one, and the text is capped with a trailing `…`. `symbol`, `issuer`, `checkedAt` and
   `imitatesSymbol` (also in the impostor `headline`) at 64 chars, `providerDisclaimer` at 200.
-### buildSwap: zero recipient and absolute deadline window
+#### buildSwap: zero recipient and absolute deadline window
 
 - `buildSwap` refuses `recipient` 0x0000000000000000000000000000000000000000 (`bad_request`): it passes
   the address pattern, and a swap to it burns the output. The API already refuses it.
 - An absolute `deadline` must be a bigint with now < deadline <= now + 3600 s (the 3600 s ceiling of
   `deadlineSec`); otherwise `bad_request`. A past or zero deadline only reverts on-chain, and a far one kept
   a signed swap executable for as long.
-### Exported helpers refuse input outside their type
+#### Exported helpers refuse input outside their type
 
 - `wholeToBase` refuses a string that is not a decimal (`'1.5.2'`, `''`, `'-1'`) with `bad_request`;
   `fromBaseUnits` refuses a string that is not an integer (`''`, `'0x10'`) with `invalid base units`.
 - `reach` refuses a threshold that is not a finite number (`bad_request`): NaN took every rung.
 - `buildIndex` / `updateIndex` refuse a `chainId` that is not a positive integer, before any lock or store read.
 - `usdFromVias` refuses `tokenDecimals` that is not an integer 0..255 or null (`bad_request`).
-### Error texts: configured RPC keys taken out by value
+#### Error texts: configured RPC keys taken out by value
 
 - Every RPC URL the SDK is configured with is now taken out of every error text (`BlazeError.message`,
   its `cause` chain and every text `scrubUrls` cleans) by value, in any shape a node prints it: without
@@ -138,7 +140,7 @@
 - `BlazeError` runs `scrubUrls` on its message (it ran only the remembered values), so a transport error's first line quoted by `rpc_error` (read errors, `simulate`) no longer prints a key under a remembered prefix.
 - Untrusted node and token text (`simulate`'s `ok:false` reason, a decoded `Error(string)` reason) now runs `scrubUrls` before it is cleaned and capped, so an RPC URL quoted there no longer prints its key.
 - `findToken`: a candidate's read-failure `reason` (node error text, which quotes the RPC URL) now runs `scrubUrls` before it is cleaned and capped, so the key of your RPC URL no longer reaches the answer.
-### Remote JSON bodies are capped
+#### Remote JSON bodies are capped
 
 - The deployment registry document and the findToken third-party sources (CoinGecko, Dexscreener)
   now refuse a body past 2,000,000 bytes (`body over 2000000 bytes`), the cap the third-party
@@ -147,7 +149,7 @@
 - The cap counts bytes as received (UTF-8), the unit of the API and the MCP, for these readers and
   for the third-party signals, which counted UTF-16 chars before: a multibyte body now reaches the
   cap sooner (up to half as many chars).
-### RPC answers are capped at 4,000,000 bytes; viem peer floor raised to 2.37.2
+#### RPC answers are capped at 4,000,000 bytes; viem peer floor raised to 2.37.2
 
 - An answer from an `http(s)` RPC URL is refused past 4,000,000 bytes as received (`rpc_error`,
   `RPC answer over 4000000 bytes`), the cap of the Hermes plugin and of the API on an upstream
@@ -162,7 +164,7 @@
   2.37.2 (2.36.1 had the option on the RPC client, not on the transport); an older viem would drop
   the cap without an error.
 
-### CodeRabbit review fixes: findToken (on-chain index, third-party sources) and crossChainAverage
+#### CodeRabbit review fixes: findToken (on-chain index, third-party sources) and crossChainAverage
 
 - `Discovery.target.confirmationsKnown` (new, optional): `indexStatus` now reports the confirmation
   count the stored run was configured with, as that run reported it, instead of 0. A snapshot
@@ -197,20 +199,20 @@
   refresh that moves the Quoter under the same version string leaves the depth `not_measured`,
   with the reason, instead of mixing two deployments.
 
-### X-Ray: tier A declares its later-sell horizon
+#### X-Ray: tier A declares its later-sell horizon
 
 - `TIER_LIMITS.A` (and so `limits` and `text` of every tier A report) now says that the later sell
   is one point, N blocks on (block B+4+N, N in `conditions.blocksLater`, `XrayInput.N`, default
   100), and that a tax or limit that turns on by block or time after it, or only in between, is not
   measured. The measurement is unchanged; `llms.txt` says the same.
-### findToken: a stopped index run is never complete
+#### findToken: a stopped index run is never complete
 
 - `discovery.complete` is now `false` whenever this run stopped on its budget (`budgetMs` or
   `maxRequests`), as `FindTokenRequest` documents. It came from the stored snapshot alone, so a run
   stopped over an index completed earlier reported `complete: true`, labelled the first candidate
   `most liquid` and left out the coverage warning. `indexStatus` (no run) is unchanged.
 
-### findToken: "most liquid" only when a depth was measured
+#### findToken: "most liquid" only when a depth was measured
 
 - `WARNINGS.mostLiquid` ("the most liquid by measured depth") is now given only when the first
   candidate's depth is `MEASURED`. When no candidate's depth was measured, the new
