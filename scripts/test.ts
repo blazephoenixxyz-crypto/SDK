@@ -1139,6 +1139,29 @@ console.log('client · 1.x');
   const p5 = await blaze.buildSwap({ tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 10n ** 18n, recipient: ME, from: ME, simulate: true });
   eq('buildSwap simulate:true: a plan that still needs its approval is not refused, it carries the allowance answer',
     [p5.approval !== null, p5.simulation?.ok, p5.simulation?.error?.name], [true, false, 'allowance']);
+  // 5629: the allowance is read when simulate runs, for the account asked, not taken from the plan.
+  // Red on 8fd5c38: a plan built before the approval kept answering 'allowance' after the approval landed.
+  // Mutant: simulate trusts plan.approval.current again -> the approved account still gets 'allowance'.
+  // Mutant: the re-read compares with `<=` -> an allowance of exactly amountIn is refused.
+  {
+    const live: MockOpts = { allowance: 0n };
+    const { provider: later } = mockProvider(live);
+    const bl = new BlazePhoenix({ rpc: later, registry: { mode: 'embedded' } });
+    const amt = 10n ** 18n;
+    const pl = await bl.buildSwap({ tokenIn: 'WETH', tokenOut: 'USDC', amountIn: amt, recipient: ME, from: ME });
+    eq('simulate (5629): the plan was built before the approval', [pl.approval?.current], [0n]);
+    for (const [have, want] of [[amt - 1n, 'allowance'], [amt, 'ok'], [amt + 1n, 'ok'], [10n ** 30n, 'ok']] as const) {
+      live.allowance = have;
+      const s = await bl.simulate(pl, ME);
+      eq(`simulate (5629): allowance read at simulate time (${have})`,
+        [s.ok ? 'ok' : s.error?.name, s.ok ? s.amountOut : undefined], [want, want === 'ok' ? 2_990n : undefined]);
+    }
+    // Built without `from`, the allowance is gone when simulate runs: the answer is 'allowance' for the account asked.
+    live.allowance = 0n;
+    const pr = await bl.buildSwap({ tokenIn: 'WETH', tokenOut: 'USDC', amountIn: amt, recipient: ME });
+    const sr = await bl.simulate(pr, ME);
+    eq('simulate (5629): a plan built without `from` reads the allowance of the account asked', [sr.ok, sr.error?.name], [false, 'allowance']);
+  }
   await throwsCode('buildSwap simulate:true needs from',
     () => blaze.buildSwap({ tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 10n ** 18n, recipient: ME, simulate: true }), 'bad_request');
 
@@ -1494,15 +1517,19 @@ console.log('client · execute');
       } } }, registry: { mode: 'embedded' }, retries: 0 });
     const req2 = { tokenIn: 'WETH', tokenOut: 'USDC', amount: '1', recipient: account.address, from: account.address };
     const isAllowance = (m: string, p: unknown[]) => m === 'eth_call' && String((p[0] as { data?: string })?.data ?? '').startsWith('0xdd62ed3e');
+    // Transactions sent before this case started: a predicate can fail reads only after one was sent.
+    let n0 = 0;
     const cases: [string, bigint, (m: string, p: unknown[]) => boolean, string | undefined][] = [
       ['allowance read before the approval', 0n, isAllowance, undefined],
       ['approval receipt', 0n, (m) => m === 'eth_getTransactionReceipt', 'approvalHash'],
+      // simulate() reads the allowance again once the approval has confirmed. Red on a23ddac.
+      ['allowance read after the approval', 0n, (m, p) => isAllowance(m, p) && sent.length > n0, 'approvalHash'],
       ['swap receipt', 2n ** 255n, (m) => m === 'eth_getTransactionReceipt', 'hash'],
     ];
     for (const [label, start, fails, key] of cases) {
       allowance = start;
       const plan = await blaze.buildSwap(req2);
-      const n0 = sent.length;
+      n0 = sent.length;
       try {
         await Promise.race([faulty(fails).execute({ wallet, plan }), new Promise((_r, j) => setTimeout(() => j(new Error('no answer within 20s')), 20_000))]);
         check(`execute: ${label} failure is rpc_error`, false, 'did not throw');

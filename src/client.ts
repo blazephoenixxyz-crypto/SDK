@@ -894,12 +894,19 @@ export class BlazePhoenix {
   }
 
   /** eth_call the swap from `from` on your RPC: the realised amountOut if it
-   *  would settle now, or the decoded reason it would revert. */
+   *  would settle now, or the decoded reason it would revert. A plan with an
+   *  approval step has its allowance read now, for `from`: the plan's
+   *  `approval.current` is what it was when the plan was built. */
   async simulate(plan: SwapPlan, from: Address): Promise<SimulationResult> {
-    if (plan.approval && plan.approval.current !== undefined && plan.approval.current < plan.quote.amountIn) {
-      return { ok: false, error: { contract: 'unknown', name: 'allowance', reason: 'the Router is not approved for tokenIn yet — send plan.approval.tx first' } };
-    }
     const client = await this.rpc.client(plan.tx.chainId);
+    if (plan.approval) {
+      const current = await client.readContract({
+        address: plan.approval.token, abi: ERC20_ABI, functionName: 'allowance', args: [from, plan.approval.spender],
+      }).catch((e: unknown) => this.wrapReadError(e, 'allowance'));
+      if (current < plan.quote.amountIn) {
+        return { ok: false, error: { contract: 'unknown', name: 'allowance', reason: 'the Router is not approved for tokenIn yet — send plan.approval.tx first' } };
+      }
+    }
     try {
       const { data } = await client.call({ account: from, to: plan.tx.to, data: plan.tx.data, value: plan.tx.value });
       const amountOut = data && data !== '0x'
@@ -967,7 +974,14 @@ export class BlazePhoenix {
       }
     }
     if (opts.simulate ?? true) {
-      const sim = await this.simulate(plan, account.address);
+      // simulate reads the allowance again: after the approval was sent, its failure still names the hash.
+      const sentHash = approvalHash;
+      const sim = await this.simulate(plan, account.address).catch((e: unknown) => {
+        if (!sentHash) throw e;
+        const be = this.readError(e, 'simulation', { approvalHash: sentHash });
+        throw new BlazeError(be.code, `${be.message} (${sentHash} was sent)`,
+          { details: { ...be.details, approvalHash: sentHash }, ...(be.revert ? { revert: be.revert } : {}), cause: be.cause });
+      });
       if (!sim.ok) {
         throw new BlazeError('reverted', `simulation says the swap would revert: ${sim.error?.name}${sim.error?.code !== undefined ? `(${sim.error.code})` : ''} — ${sim.error?.reason}`, sim.error ? { revert: sim.error } : {});
       }

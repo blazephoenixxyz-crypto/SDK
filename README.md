@@ -77,7 +77,8 @@ The Quoter's `canExecute` is swap math: it does not see what the tokens do to th
 a per-account cap, the payer's own balance). Whether the bytes settle is answered only by the Router's own
 call from the account that will send them: `simulate(plan, from)`, `buildSwap({ simulate: true })` or
 `execute`. With `simulate: true` and the approval still missing, no eth_call is made: `plan.simulation` is
-`{ ok: false, error.name: 'allowance' }`; send the approval, then simulate again before the swap.
+`{ ok: false, error.name: 'allowance' }`; send the approval, then simulate the same plan again before the
+swap (`simulate` reads the allowance when it runs).
 
 `execute` takes a viem `WalletClient`. The SDK never asks for, stores or touches a key.
 
@@ -352,8 +353,8 @@ never picks one: the result has no `selected` or `best` field, and the choice st
 - **Trust point: your RPC. Found on chain is not endorsed.** Anyone can create a venue: a match
   only says that a venue from an admitted factory pairs the token. Before the depth ladder, matches are ranked by what their
   venues hold in the bridge tokens (WETH, USDC) in the index's block; those under 0.1% of the
-  deepest are counted in the warnings and left out (`includeDust: true` lists them, still within
-  `maxCandidates`). That measure, `prefilterUsd`, is a lower bound: venues paired with other
+  deepest are counted in the warnings, named in `belowFloorAddresses` and left out (`includeDust: true`
+  lists them, still within `maxCandidates`). That measure, `prefilterUsd`, is a lower bound: venues paired with other
   tokens, venues whose balances do not sit at their address (Uniswap V4), and unread balances add
   nothing, and a token with such a venue is never left out by the floor. The measured tokens and
   those with no or a partial measure share `maxCandidates` in two interleaved lanes, the measured
