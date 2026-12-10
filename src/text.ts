@@ -2,6 +2,7 @@
 // characters a reader cannot see, or copy a ticker with letters from another script that look
 // the same. visibleText and tokenText are ported from blazephoenix-mcp src/text.ts (main);
 // lookalike is new here.
+import { UTS39_ASCII } from './confusables.js';
 
 /** What a reader cannot see, removed from any string. "Cannot see" is Unicode properties, not a
  *  list: control characters (Cc), format characters (Cf), every default-ignorable code point and
@@ -22,9 +23,9 @@ export function tokenText(s: unknown, max = 64): string {
   return t.length > max ? `${t.slice(0, max).replace(/\p{Cs}$/u, '')}…` : t;
 }
 
-/** Letters of other scripts that render like an ASCII letter or digit (a subset of the Unicode
- *  confusables table: the Cyrillic, Greek and Armenian forms used to copy tickers). */
-const CONFUSABLE: Readonly<Record<string, string>> = {
+/** Cyrillic, Greek and Armenian forms used to copy tickers, written by hand: each maps to the letter
+ *  it copies (a Cyrillic I to 'I'), where the Unicode table may give another prototype. These rows win. */
+const HAND: Readonly<Record<string, string>> = {
   // Cyrillic
   '\u0430': 'a', '\u0432': 'b', '\u0435': 'e', '\u043A': 'k', '\u043C': 'm', '\u043D': 'h', '\u043E': 'o', '\u0440': 'p', '\u0441': 'c', '\u0442': 't',
   '\u0443': 'y', '\u0445': 'x', '\u0455': 's', '\u0456': 'i', '\u0458': 'j', '\u0501': 'd', '\u051B': 'q', '\u051D': 'w', '\u04BB': 'h', '\u04CF': 'l',
@@ -37,6 +38,32 @@ const CONFUSABLE: Readonly<Record<string, string>> = {
   // Armenian
   '\u0585': 'o', '\u057D': 'u', '\u0581': 'g', '\u0570': 'h', '\u0578': 'n', '\u054F': 'S', '\u0555': 'O',
 };
+
+/** A Cherokee small letter (U+AB70-ABBF, U+13F8-13FD) is its capital drawn small, and the Unicode table maps some
+ *  capitals and some small letters: a row for one case is written for the other, so a ticker and its lower-case form
+ *  keep one skeleton. A row the table has stays. */
+const CHEROKEE_CASE: Readonly<Record<string, string>> = (() => {
+  const rows: Record<string, string> = {};
+  for (const [k, v] of Object.entries(UTS39_ASCII)) {
+    if (!/\p{Script=Cherokee}/u.test(k)) continue;
+    for (const p of [k.toLowerCase(), k.toUpperCase()]) if (p !== k && UTS39_ASCII[p] === undefined) rows[p] = v;
+  }
+  return rows;
+})();
+
+/** Letters above ASCII that render like an ASCII letter or digit: every one-to-one row of the Unicode
+ *  confusables table (src/confusables.ts, generated), the Cherokee case rows, then the hand rows over them. */
+export const CONFUSABLE: Readonly<Record<string, string>> = { ...UTS39_ASCII, ...CHEROKEE_CASE, ...HAND };
+
+/** The rules a stored skeleton key was made with: FNV-1a (32 bits, hex) of the CONFUSABLE rows sorted by code point.
+ *  A key stamped with another value was made by an older table and is not compared (src/find/onchain/symbols.ts keysOf). */
+export const SKELETON_VERSION: string = (() => {
+  let h = 0x811c9dc5;
+  for (const ch of JSON.stringify(Object.entries(CONFUSABLE).sort(([a], [b]) => a.codePointAt(0)! - b.codePointAt(0)!))) {
+    h = Math.imul(h ^ ch.codePointAt(0)!, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, '0');
+})();
 
 const SCRIPTS = ['Latin', 'Cyrillic', 'Greek', 'Armenian', 'Cherokee', 'Georgian', 'Coptic', 'Arabic', 'Hebrew', 'Han',
   'Hiragana', 'Katakana', 'Hangul', 'Thai', 'Devanagari'] as const;

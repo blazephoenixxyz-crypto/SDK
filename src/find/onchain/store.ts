@@ -26,7 +26,7 @@ export interface VenueOp { o: 'v'; source: Address; kind: number; venue: Hex; t0
 export interface MalformedOp { o: 'm'; source: Address; block: number; logIndex: number }
 export interface TokenOp {
   o: 'k'; token: Address; status: 'READ' | 'FAILED'; reason?: string;
-  symbol: string | null; name: string | null; ks: string | null; kn: string | null; readAtBlock: number;
+  symbol: string | null; name: string | null; ks: string | null; kn: string | null; kv?: string; readAtBlock: number;
 }
 /** Drop what a source found above block `after` (a reorg or an untrusted tip). */
 export interface DropOp { o: 'd'; source: Address; after: number }

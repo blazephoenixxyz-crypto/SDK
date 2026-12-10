@@ -1,7 +1,7 @@
 // Many eth_calls in one: Multicall3 aggregate3 with allowFailure, in lots that bisect on error. Used
 // for symbol()/name() of every indexed token and for the Hub and counter reads at the target block.
 import { decodeAbiParameters, decodeFunctionResult, encodeFunctionData, parseAbi, type Address, type Hex } from 'viem';
-import { skeleton, tokenText } from '../../text.js';
+import { skeleton, SKELETON_VERSION, tokenText } from '../../text.js';
 import { Meter, MeterStop, toHex, why, type ChainRpc, type StopReason } from './rpc.js';
 
 export const MULTICALL3: Address = '0xcA11bde05977b3631167028862bE2a173976CA11';
@@ -110,6 +110,8 @@ export interface TokenText {
   /** skeleton(symbol), skeleton(name): the keys a query is matched on (src/text.ts, the same rule as matchesQuery). */
   ks: string | null;
   kn: string | null;
+  /** SKELETON_VERSION when ks and kn were made; absent in a reading stored before it was. */
+  kv?: string;
   readAtBlock: number;
 }
 
@@ -122,8 +124,17 @@ export function textOf(token: Address, sym: CallResult, nam: CallResult, block: 
   return {
     token, status: s === null && n === null ? 'FAILED' : 'READ', ...(reason ? { reason } : {}),
     symbol: s === null ? null : tokenText(s), name: n === null ? null : tokenText(n),
-    ks: s === null ? null : skeleton(s), kn: n === null ? null : skeleton(n), readAtBlock: block,
+    ks: s === null ? null : skeleton(s), kn: n === null ? null : skeleton(n), kv: SKELETON_VERSION, readAtBlock: block,
   };
+}
+
+/** The keys a stored reading is found by under the current table: its own when stamped with SKELETON_VERSION;
+ *  else made again from its stored text, which is the text the keys were made from unless it was cut (tokenText
+ *  ends it with '…'). A cut one gives null: its keys are not known, and it is read again. */
+export function keysOf(x: Pick<TokenText, 'symbol' | 'name' | 'ks' | 'kn' | 'kv'>): { ks: string | null; kn: string | null } | null {
+  if (x.kv === SKELETON_VERSION) return { ks: x.ks, kn: x.kn };
+  if (x.symbol?.endsWith('…') || x.name?.endsWith('…')) return null;
+  return { ks: x.symbol === null ? null : skeleton(x.symbol), kn: x.name === null ? null : skeleton(x.name) };
 }
 
 /** A reading where symbol() or name() never answered (the transport failed): not measured, read again

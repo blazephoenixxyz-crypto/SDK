@@ -1482,3 +1482,94 @@ test('[vector] the target\'s hash moves during a run whose walks stopped below i
   assert.deepEqual(await searchIndex({ chainId: CHAIN, store }, tk(5)), []);
   assert.deepEqual([d3.run?.errors, cov(d3, F3)?.logs, cov(d3, F3)?.toBlock, d3.complete], [[], 0, 1000, true]);
 });
+
+// Red on 0fe6f3c: a reading stored before the Unicode rows kept the skeleton keys of the older table (the Cherokee
+// symbol keyed as itself), searchIndex compared those stored keys, and a stored READ reading is never read again,
+// so neither the Cherokee ticker nor PEPE found the token, before or after an update.
+// OLD is main's skeleton('ᏢᎬᏢᎬ') (src/text.ts at 6580614, run with tsx): U+13E2 U+13AC U+13E2 U+13AC.
+// Mutant: symbols.ts keysOf `x.kv === SKELETON_VERSION` -> `true` (stored keys always trusted) -> tk(1) not found.
+// Mutant: symbols.ts keysOf the re-key from the stored text dropped (stale keys -> null) -> tk(1) not found before the update.
+// Mutant: index.ts step 7 `|| keysOf(x) === null` dropped -> the cut name of tk(2) is never read again and not found.
+// Mutant: symbols.ts keysOf the cut check dropped -> tk(2) is keyed from its cut name: unread 0, not read again, not found.
+// Mutant: index.ts discovery `|| keysOf(x) === null` dropped -> indexStatus counts tk(2) as read: unread 0.
+test('[vector] skeleton keys stored under an older table are keyed again, or read again where the text was cut', async () => {
+  const OLD = 'ᏢᎬᏢᎬ';
+  const long = `${OLD}${'A'.repeat(70)}`;
+  const logs = [v2Log(F2, tk(1), tk(2), pair(1), 300)];
+  const c = chain({ logs, counters: { [F2]: 1 }, tokens: { [tk(1)]: { symbol: { string: OLD }, name: { string: OLD } }, [tk(2)]: { symbol: { string: 'LONG' }, name: { string: long } } } });
+  const fresh = new MemoryStore();
+  await up(c, fresh);
+  assert.deepEqual((await searchIndex({ chainId: CHAIN, store: fresh }, 'PEPE')).map((m) => m.token), [tk(1)]);
+  assert.deepEqual((await searchIndex({ chainId: CHAIN, store: fresh }, `PEPE${'A'.repeat(70)}`)).map((m) => m.token), [tk(2)]);
+  // The same index as a FileStore written before the change: no key stamp, keys of the older table.
+  const old = (await fresh.load(CHAIN)).map((op) => {
+    if (op.o !== 'k') return op;
+    const { kv: _kv, ...k } = op as typeof op & { kv?: string };
+    return lc(op.token) === lc(tk(1)) ? { ...k, ks: OLD, kn: OLD } : { ...k, kn: long };
+  });
+  const dir = await mkdtemp(join(tmpdir(), 'bp-keys-'));
+  try {
+    const store = new FileStore(dir);
+    await store.append(CHAIN, old);
+    const find = async (q: string) => (await searchIndex({ chainId: CHAIN, store }, q)).map((m) => m.token);
+    assert.deepEqual(await find('PEPE'), [tk(1)]);
+    assert.deepEqual(await find(OLD), [tk(1)]);
+    // tk(2)'s stored name was cut at 64: its keys cannot be derived from it, so it counts as unread and is read once.
+    assert.equal((await indexStatus({ chainId: CHAIN, store })).tokens.unread, 1);
+    const calls = c.count('eth_call');
+    await up(c, store);
+    assert.equal(c.count('eth_call') - calls, 2);
+    assert.deepEqual(await find(`PEPE${'A'.repeat(70)}`), [tk(2)]);
+    assert.deepEqual(await find('PEPE'), [tk(1)]);
+    const again = c.count('eth_call');
+    await up(c, store);
+    assert.equal(c.count('eth_call') - again, 1);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+// Mutant: text.ts SKELETON_VERSION a fixed string (not derived from the rows) -> the hash below differs.
+// Mutant: text.ts SKELETON_VERSION hashes UTS39_ASCII alone (the hand rows left out) -> the hash below differs.
+test('[unit] SKELETON_VERSION is the hash of the table; keys made again from uncut stored text are the keys of the text read', async () => {
+  // Imported here, so this file still loads on a src without them (the red run of the test above).
+  const { CONFUSABLE, SKELETON_VERSION, skeleton, tokenText } = await import('../../src/text.js');
+  // FNV-1a 32 over the JSON of the rows sorted by code point, written here apart from src/text.ts.
+  const rows = Object.entries(CONFUSABLE).sort((a, b) => a[0].codePointAt(0)! - b[0].codePointAt(0)!);
+  let h = 0x811c9dc5;
+  for (const ch of JSON.stringify(rows)) h = Math.imul(h ^ ch.codePointAt(0)!, 0x01000193) >>> 0;
+  assert.equal(SKELETON_VERSION, h.toString(16).padStart(8, '0'));
+  assert.ok(rows.length > 500, `rows: ${rows.length}`);
+  // Every row, invisible and compatibility characters, a surrogate pair, and the cut boundary (64 units).
+  const texts = [...Object.keys(CONFUSABLE), 'PE\u200BPE', '\uFF30\uFF25\uFF30\uFF25', ' \u13E2 x ', '\u{1D40F}EPE',
+    'A'.repeat(64), `${'A'.repeat(63)}\u{1D40F}`, 'A'.repeat(65)];
+  const differ = texts.filter((t) => { const s = tokenText(t); return !s.endsWith('\u2026') && skeleton(s) !== skeleton(t); });
+  assert.deepEqual(differ, []);
+  assert.ok(tokenText('A'.repeat(65)).endsWith('\u2026'));
+});
+
+// Red on aa03955: the generated rows map Cherokee capitals (U+13E2 U+13AC read as P E) but not their small letters
+// (U+ABB2 U+AB7C), and skeleton maps before it upper-cases, so a ticker and the same ticker in the other case had two
+// skeletons: searchIndex missed the token from a query in the other case, both ways.
+// Mutant: text.ts CONFUSABLE without the Cherokee case rows -> the small-letter token is not found by the capital query.
+// Mutant: text.ts Cherokee case rows from capital to small only -> U+AB81 (read as r) and its capital U+13B1 keep two skeletons.
+test('[vector] a Cherokee ticker and its lower-case form have one skeleton; search finds each from the other', async () => {
+  const { skeleton } = await import('../../src/text.js');
+  const UP = 'ᏢᎬᏢᎬ', LOW = 'ꮲꭼꮲꭼ';
+  assert.equal(LOW.toUpperCase(), UP);
+  const logs = [v2Log(F2, tk(1), tk(2), pair(1), 300)];
+  const c = chain({ logs, counters: { [F2]: 1 }, tokens: { [tk(1)]: { symbol: { string: UP }, name: { string: 'Up' } }, [tk(2)]: { symbol: { string: LOW }, name: { string: 'Low' } } } });
+  const store = new MemoryStore();
+  await up(c, store);
+  const find = async (q: string) => (await searchIndex({ chainId: CHAIN, store }, q)).map((m) => m.token).sort();
+  const both = [tk(1), tk(2)].sort();
+  assert.deepEqual([await find(LOW), await find(UP)], [both, both]);
+  assert.deepEqual(await find('pepe'), both);
+  // Every Cherokee letter, capital (U+13A0-13F5) against its small letter (U+AB70-ABBF, U+13F8-13FD): one skeleton.
+  const split: string[] = [];
+  for (let cp = 0x13a0; cp <= 0x13f5; cp++) {
+    const cap = String.fromCodePoint(cp), small = cap.toLowerCase();
+    if (small !== cap && skeleton(small) !== skeleton(cap)) split.push(`U+${cp.toString(16).toUpperCase()}`);
+  }
+  assert.deepEqual(split, []);
+  // The hand rows are unchanged, case-split where the shapes differ: Greek nu reads v, capital Nu reads N.
+  assert.deepEqual([skeleton('ν'), skeleton('Ν'), skeleton('в'), skeleton('ІNJ')], ['V', 'N', 'B', 'INJ']);
+});
