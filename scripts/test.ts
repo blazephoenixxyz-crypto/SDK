@@ -1517,15 +1517,19 @@ console.log('client · execute');
       } } }, registry: { mode: 'embedded' }, retries: 0 });
     const req2 = { tokenIn: 'WETH', tokenOut: 'USDC', amount: '1', recipient: account.address, from: account.address };
     const isAllowance = (m: string, p: unknown[]) => m === 'eth_call' && String((p[0] as { data?: string })?.data ?? '').startsWith('0xdd62ed3e');
+    // Transactions sent before this case started: a predicate can fail reads only after one was sent.
+    let n0 = 0;
     const cases: [string, bigint, (m: string, p: unknown[]) => boolean, string | undefined][] = [
       ['allowance read before the approval', 0n, isAllowance, undefined],
       ['approval receipt', 0n, (m) => m === 'eth_getTransactionReceipt', 'approvalHash'],
+      // simulate() reads the allowance again once the approval has confirmed. Red on a23ddac.
+      ['allowance read after the approval', 0n, (m, p) => isAllowance(m, p) && sent.length > n0, 'approvalHash'],
       ['swap receipt', 2n ** 255n, (m) => m === 'eth_getTransactionReceipt', 'hash'],
     ];
     for (const [label, start, fails, key] of cases) {
       allowance = start;
       const plan = await blaze.buildSwap(req2);
-      const n0 = sent.length;
+      n0 = sent.length;
       try {
         await Promise.race([faulty(fails).execute({ wallet, plan }), new Promise((_r, j) => setTimeout(() => j(new Error('no answer within 20s')), 20_000))]);
         check(`execute: ${label} failure is rpc_error`, false, 'did not throw');

@@ -974,7 +974,14 @@ export class BlazePhoenix {
       }
     }
     if (opts.simulate ?? true) {
-      const sim = await this.simulate(plan, account.address);
+      // simulate reads the allowance again: after the approval was sent, its failure still names the hash.
+      const sentHash = approvalHash;
+      const sim = await this.simulate(plan, account.address).catch((e: unknown) => {
+        if (!sentHash) throw e;
+        const be = this.readError(e, 'simulation', { approvalHash: sentHash });
+        throw new BlazeError(be.code, `${be.message} (${sentHash} was sent)`,
+          { details: { ...be.details, approvalHash: sentHash }, ...(be.revert ? { revert: be.revert } : {}), cause: be.cause });
+      });
       if (!sim.ok) {
         throw new BlazeError('reverted', `simulation says the swap would revert: ${sim.error?.name}${sim.error?.code !== undefined ? `(${sim.error.code})` : ''} — ${sim.error?.reason}`, sim.error ? { revert: sim.error } : {});
       }

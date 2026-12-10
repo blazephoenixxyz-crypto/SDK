@@ -6,6 +6,9 @@
   with an approval step. Before, it took `plan.approval.current` from when the plan was built: a
   plan built before the approval kept answering `allowance`, and a plan built without `from` was
   not checked for the account asked.
+- `execute` names the approval hash when a read in `simulate` fails after the approval was sent:
+  the `rpc_error` carries `details.approvalHash` and the hash in its message. Before, that allowance
+  read failed without the hash of the transaction already sent.
 - `findToken` returns `belowFloorAddresses`: the proposed addresses under 0.1% of the deepest
   pre-filter measure, deepest first, one per `discovery.belowFloor`. Before, they were only counted.
 
