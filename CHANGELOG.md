@@ -12,6 +12,15 @@
 - No chain pins a BZPX token address: `CHAINS[n].bzpx` is `undefined` everywhere, and the `BZPX`
   symbol is refused with `bad_request` until the launch address is pinned. Pass the token address.
 
+## Unreleased — lookalike: Georgian Mtavruli and Mkhedruli share their rows
+
+- A Unicode confusables row for a Georgian Mkhedruli letter now holds for its Mtavruli capital, and the
+  other way round (3 rows added: U+1CA7 reads `y`, U+10D5 reads `3`, U+10F7 reads `2`), as the Cherokee
+  rows already did: Mtavruli is Mkhedruli written at one height, so a Georgian ticker and its other-case
+  form have one skeleton and each finds the other. Latin, Greek, Cyrillic and Armenian draw their two
+  cases differently and keep the table's rows as they are. `SKELETON_VERSION` changes with the table, so
+  an index reading stored before this release is keyed again from its stored symbol and name.
+
 ## Unreleased — lookalike: the Unicode confusables table
 
 - `lookalike` and `skeleton` read every one-to-one row of Unicode `confusables.txt` 18.0.0 in which
