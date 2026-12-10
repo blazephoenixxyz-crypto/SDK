@@ -442,6 +442,151 @@
    ],
    "text": "rpc.example.org:8545/v2/k3yS3cr3tAbCdEf?x=1",
    "expect": "[redacted]"
+  },
+  {
+   "name": "basic auth latin-1 password, byte-wise as clients send it",
+   "layer": "redact",
+   "secrets": [
+    "https://user9:t\u00f8ken12345@rpc.example.org/"
+   ],
+   "text": "node answered 401: got Authorization: Basic dXNlcjk6dPhrZW4xMjM0NQ== for POST /v3",
+   "expect": "node answered 401: got Authorization: Basic [redacted] for POST /v3"
+  },
+  {
+   "name": "basic auth latin-1 password percent-encoded in the url",
+   "layer": "redact",
+   "secrets": [
+    "https://user9:p%C3%A9ssW0rd@rpc.example.org/"
+   ],
+   "text": "Authorization: Basic dXNlcjk6cOlzc1cwcmQ=",
+   "expect": "Authorization: Basic [redacted]"
+  },
+  {
+   "name": "basic auth latin-1 user",
+   "layer": "redact",
+   "secrets": [
+    "https://us\u00e9r12345:pa55w0rdXYZ@rpc.example.org/"
+   ],
+   "text": "Authorization: Basic dXPpcjEyMzQ1OnBhNTV3MHJkWFla",
+   "expect": "Authorization: Basic [redacted]"
+  },
+  {
+   "name": "basic auth latin-1 base64 split by an invisible character, no scheme word",
+   "layer": "redact",
+   "secrets": [
+    "https://user9:t\u00f8ken12345@rpc.example.org/"
+   ],
+   "text": "auth dXNlcjk6dP\u200bhrZW4xMjM0NQ== end",
+   "expect": "auth [redacted] end"
+  },
+  {
+   "name": "basic auth latin-1 base64 percent-encoded",
+   "layer": "redact",
+   "secrets": [
+    "https://user9:t\u00f8ken12345@rpc.example.org/"
+   ],
+   "text": "auth=dXNlcjk6dPhrZW4xMjM0NQ%3D%3D denied",
+   "expect": "auth=[redacted] denied"
+  },
+  {
+   "name": "basic auth latin-1 base64url unpadded",
+   "layer": "redact",
+   "secrets": [
+    "https://user9:t\u00f8ken12345@rpc.example.org/"
+   ],
+   "text": "auth=dXNlcjk6dPhrZW4xMjM0NQ&x=1",
+   "expect": "auth=[redacted]&x=1"
+  },
+  {
+   "name": "basic auth of the user info as written in the url, lower-case percent-encoding",
+   "layer": "redact",
+   "secrets": [
+    "https://user9:p%c3%a9ssW0rd@rpc.example.org/"
+   ],
+   "text": "auth dXNlcjk6cC\u200bVjMyVhOXNzVzByZA== end",
+   "expect": "auth [redacted] end"
+  },
+  {
+   "name": "basic auth of the user info percent-encoded from a latin-1 password",
+   "layer": "redact",
+   "secrets": [
+    "https://user9:t\u00f8ken12345@rpc.example.org/"
+   ],
+   "text": "auth dXNlcjk6dC\u200bVDMyVCOGtlbjEyMzQ1 end",
+   "expect": "auth [redacted] end"
+  },
+  {
+   "name": "basic auth password above U+00FF, UTF-8 base64",
+   "layer": "redact",
+   "secrets": [
+    "https://user9:t\u0131ken12345@rpc.example.org/"
+   ],
+   "text": "auth dXNlcjk6dMSxa2VuMTIzNDU= end",
+   "expect": "auth [redacted] end"
+  },
+  {
+   "name": "basic auth base64url unpadded, split by an invisible character",
+   "layer": "redact",
+   "secrets": [
+    "https://user9:pa55w%3Frd%3E%3E@rpc.example.org/"
+   ],
+   "text": "auth dXNlcjk6cGE1NXc_cm\u200bQ-Pg end",
+   "expect": "auth [redacted] end"
+  },
+  {
+   "name": "base64 mixing both alphabets, empty user",
+   "layer": "redact",
+   "secrets": [
+    "https://:zz%3E%3E%3F%3F~~aa@rpc.example.org/"
+   ],
+   "text": "auth Onp6Pj4/P35-YWE= end",
+   "expect": "auth [redacted] end"
+  },
+  {
+   "name": "base64 of the configured user with another password",
+   "layer": "redact",
+   "secrets": [
+    "https://user9:pa55word@rpc.example.org/"
+   ],
+   "text": "token dXNlcjk6b3RoZXJwYXNz end",
+   "expect": "token [redacted] end"
+  },
+  {
+   "name": "bearer in an authorization header, mixed case",
+   "layer": "redact",
+   "secrets": [
+    "https://rpc.example.org/v2/k3yS3cr3tAbCdEf"
+   ],
+   "text": "aUtHoRiZaTiOn: bEaReR eyJhbGciOiJIUzI1NiJ9.e30.ZRrHA1JJJW8opsbCGfG_HACGpVUMN_a9IV7pAx_Zmeo rejected",
+   "expect": "aUtHoRiZaTiOn: bEaReR [redacted] rejected"
+  },
+  {
+   "name": "bearer in a json authorization field",
+   "layer": "redact",
+   "secrets": [],
+   "text": "{\"Authorization\":\"Bearer sk_live_51HxYz0123456789\"}",
+   "expect": "{\"Authorization\":\"Bearer [redacted]\"}"
+  },
+  {
+   "name": "digest in a proxy-authorization header",
+   "layer": "redact",
+   "secrets": [],
+   "text": "Proxy-Authorization: Digest username=\"user9\", realm=\"rpc\", response=\"6629fae49393a05397450978507c4ef1\"",
+   "expect": "Proxy-Authorization: Digest [redacted]"
+  },
+  {
+   "name": "basic token of a credential not configured, upper case",
+   "layer": "redact",
+   "secrets": [],
+   "text": "proxy said BASIC Zm9vOmJhcg== denied",
+   "expect": "proxy said BASIC [redacted] denied"
+  },
+  {
+   "name": "basic and bearer as words are kept",
+   "layer": "redact",
+   "secrets": [],
+   "text": "401: basic auth required; WWW-Authenticate: Basic realm=\"rpc\", Bearer error=\"invalid_token\"",
+   "expect": "401: basic auth required; WWW-Authenticate: Basic realm=\"rpc\", Bearer error=\"invalid_token\""
   }
  ]
 }
