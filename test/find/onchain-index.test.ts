@@ -1573,3 +1573,32 @@ test('[vector] a Cherokee ticker and its lower-case form have one skeleton; sear
   // The hand rows are unchanged, case-split where the shapes differ: Greek nu reads v, capital Nu reads N.
   assert.deepEqual([skeleton('ν'), skeleton('Ν'), skeleton('в'), skeleton('ІNJ')], ['V', 'N', 'B', 'INJ']);
 });
+
+// Red on dc72c1d: Georgian Mtavruli (U+1C90-1CBF) is Mkhedruli written at one height (The Unicode Standard 16.0,
+// section 7.7.1), and the generated rows map some letters on one side only (U+10E7 reads y, its Mtavruli U+1CA7 has
+// no row; U+1C95 reads 3, its Mkhedruli U+10D5 has none), so a ticker and its other-case form had two skeletons.
+// Mutant: text.ts case rows for Cherokee only -> the Mtavruli ticker is not found from the Mkhedruli query.
+// Mutant: text.ts case rows for every script -> Greek capital Gamma reads y and Latin capital thorn reads P.
+test('[vector] a Georgian Mkhedruli ticker and its Mtavruli form have one skeleton; other scripts keep their split', async () => {
+  const { skeleton } = await import('../../src/text.js');
+  const LOW = 'ყვ', UP = 'ᲧᲕ';
+  assert.equal(LOW.toUpperCase(), UP);
+  const logs = [v2Log(F2, tk(1), tk(2), pair(1), 300)];
+  const c = chain({ logs, counters: { [F2]: 1 }, tokens: { [tk(1)]: { symbol: { string: UP }, name: { string: 'Up' } }, [tk(2)]: { symbol: { string: LOW }, name: { string: 'Low' } } } });
+  const store = new MemoryStore();
+  await up(c, store);
+  const find = async (q: string) => (await searchIndex({ chainId: CHAIN, store }, q)).map((m) => m.token).sort();
+  const both = [tk(1), tk(2)].sort();
+  assert.deepEqual([await find(LOW), await find(UP), await find('y3')], [both, both, both]);
+  // Every Mkhedruli letter (U+10D0-10FF) against its Mtavruli capital: one skeleton.
+  const split: string[] = [];
+  for (let cp = 0x10d0; cp <= 0x10ff; cp++) {
+    const small = String.fromCodePoint(cp), cap = small.toUpperCase();
+    if (cap !== small && skeleton(small) !== skeleton(cap)) split.push(`U+${cp.toString(16).toUpperCase()}`);
+  }
+  assert.deepEqual(split, []);
+  // Where the two cases are drawn differently the table decides each alone: Greek gamma reads y, capital Gamma
+  // does not; Latin thorn reads p, capital Thorn does not; U+01BC reads 5 and its small letter U+01BD reads s.
+  assert.deepEqual([skeleton('γ'), skeleton('Γ'), skeleton('þ'), skeleton('Þ'), skeleton('Ƽ'), skeleton('ƽ')],
+    ['Y', 'Γ', 'P', 'Þ', '5', 'S']);
+});
