@@ -3598,12 +3598,36 @@ console.log('thirdParty');
   // does not ask (sealing whole answers), so its cases are counted, not run.
   // Green-only (the function is new). Mutants: drop F3 from FORMS (red: escaped slashes, json-escaped
   // query value); `if (false)` for the SHORT credential check (red: both withhold rows).
+  // The 17 Basic-credential cases at the end (latin-1, as written, percent-encoded, base64 runs, any
+  // Authorization value, any case) are red on 88437ec except the controls. Mutants: latin1 returning
+  // null (red: latin-1 split and percent-encoded rows); `known.users` check to false (red: another
+  // password); the AUTH replace removed (red: bearer and digest rows); 'gi' to 'g' on AUTH or BASIC (red:
+  // the mixed-case and upper-case rows); `unbase64(tok) !== null` for the ':' check (red: words kept).
   const raw = readFileSync(new URL('../test/fixtures/scrub-vectors.json', import.meta.url));
-  eq('scrub vectors: same bytes as Hermes and MCP', createHash('sha256').update(raw).digest('hex'), 'a9c93336dee2cdeb43e42441a26fd7d2c2d8e1a74ea9062baa75d63186d03d5a');
+  eq('scrub vectors: same bytes as Hermes and MCP', createHash('sha256').update(raw).digest('hex'), '28537149e31bf21ed5c95920d9b4a00f4d07953d628ce373b37a1cf391907ad7');
   const V = JSON.parse(raw.toString('utf8')) as { short: number; mark: string; cases: { name: string; layer: string; secrets: string[]; text: string; expect: string | null }[] };
   eq('scrub vectors: short length and mark', [V.short, V.mark], [SECRET_SHORT, SECRET_MARK]);
-  eq('scrub vectors: 37 redact and 12 seal cases', [V.cases.filter((c) => c.layer === 'redact').length, V.cases.filter((c) => c.layer === 'seal').length], [37, 12]);
+  eq('scrub vectors: 54 redact and 12 seal cases', [V.cases.filter((c) => c.layer === 'redact').length, V.cases.filter((c) => c.layer === 'seal').length], [54, 12]);
   for (const c of V.cases.filter((x) => x.layer === 'redact')) eq(`scrub vector: ${c.name}`, redactSecrets(c.text, c.secrets), c.expect);
+}
+
+{
+  // A Basic credential the client sends byte-wise (latin-1, as viem's btoa does) and a node echoes back,
+  // on the path every SDK error takes (BlazeError -> scrubUrls -> redactKnown, the remembered URLs).
+  // Red on 88437ec: the remembered keys held the UTF-8 base64 only, and an Authorization value with no
+  // remembered URL went through untouched. Mutants: latin1 returning null (red: the latin-1 row); the
+  // `known.users` check to false (red: another password); `basic(text, NONE)` back to `text` in
+  // redactKnown (red: the bearer row).
+  __resetSecrets();
+  eq('an Authorization value is taken out of an error with no RPC URL remembered',
+    new BlazeError('rpc_error', 'proxy: got Authorization: Bearer sk_live_51HxYz0123456789').message, 'proxy: got Authorization: Bearer [redacted]');
+  rememberSecret('https://user9:t\u00f8ken12345@rpc.example.org/v3');
+  eq('a latin-1 Basic credential a node echoes is taken out of an error',
+    new BlazeError('rpc_error', 'got Authorization: Basic dXNlcjk6dPhrZW4xMjM0NQ== and auth dXNlcjk6dP\u200bhrZW4xMjM0NQ== end').message,
+    'got Authorization: Basic [redacted] and auth [redacted] end');
+  eq('... and the base64 of the same user with another password',
+    new BlazeError('rpc_error', 'token dXNlcjk6b3RoZXJwYXNz end').message, 'token [redacted] end');
+  __resetSecrets();
 }
 
 console.log(`\n${failed === 0 ? '✅' : '❌'} ${passed} passed, ${failed} failed\n`);

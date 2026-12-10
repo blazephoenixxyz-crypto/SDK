@@ -204,7 +204,62 @@ function alone(text: string, k: string): string {
   return out + text.slice(last);
 }
 
-type Keys = { longs: string[]; shorts: string[] };
+// ---- Basic credentials: every byte sequence a client may encode, and the header whatever it holds ----
+// A byte string holds one byte per character (0-255), as btoa and atob read and write it.
+
+/** The UTF-8 bytes of s. */
+const utf8 = (s: string): string => String.fromCharCode(...new TextEncoder().encode(s));
+/** The bytes of s written one per character (latin-1, what btoa and HTTP clients send), or null when a
+ *  character is above U+00FF and has no such form. */
+const latin1 = (s: string): string | null => (/^[\x00-\xff]*$/.test(s) ? s : null);
+
+/** Every byte sequence a client may send for the parts joined by ':': percent-decoded, as written and
+ *  percent-encoded, each in UTF-8 and in latin-1. */
+function credBytes(parts: readonly string[]): string[] {
+  const out = new Set<string>();
+  const enc = parts.map((p) => quote(unquote(p)));
+  const forms = [parts.map(unquote), parts, ...(enc.every((q) => q.length === 1) ? [enc.map((q) => q[0]!)] : [])];
+  for (const f of forms) {
+    const s = f.join(':');
+    out.add(utf8(s));
+    const l = latin1(s);
+    if (l !== null) out.add(l);
+  }
+  return [...out];
+}
+
+/** The bytes of a base64 or base64url token (padded or not), or null when it has no such reading. */
+function unbase64(t: string): string | null {
+  const s = t.replace(/=+$/, '').replace(/-/g, '+').replace(/_/g, '/');
+  if (!/^[A-Za-z0-9+/]+$/.test(s) || s.length % 4 === 1) return null;
+  return atob(s + '='.repeat((4 - (s.length % 4)) % 4));
+}
+
+/** The value of an Authorization header (any header name ending in it): an auth-param list
+ *  (Digest and the like), or one token. Explicit ASCII classes only, so the plugin's regex is this one. */
+const C = String.raw`(?:[^ \t\r\n"'<>\\]|\\[^ \t\r\n"'<>\\])+`;
+const P = String.raw`[A-Za-z0-9!#$%&*+.^_\x60|~-]+=(?:"[^"\r\n]*"|[^ \t\r\n",]*)`;
+const AUTH = new RegExp(String.raw`(^|[^A-Za-z0-9_-])([A-Za-z0-9_-]*authorization\\?["']?[ \t]*[:=][ \t]*\\?["']?)([A-Za-z][A-Za-z0-9!#$%&*+.^_\x60|~-]*[ \t]+(?=[^ \t\r\n]))?(${P}(?:[ \t]*,[ \t]*${P})+|${C})`, 'gi');
+/** A Basic token anywhere: the word basic, then a token that reads as base64 of bytes holding ':'. */
+const BASIC = new RegExp(String.raw`(^|[^A-Za-z0-9_-])(basic[ \t]+)(${C})`, 'gi');
+/** A run that may be base64 or base64url. */
+const RUN = /[A-Za-z0-9+/_-]+={0,2}/g;
+
+/** text with every Authorization value, every Basic token and every base64 run that reads as a known
+ *  credential (or as a known user, ':' and anything) replaced by MARK; scheme and header name are kept. */
+function basic(text: string, keys: Keys): string {
+  text = text.replace(AUTH, (_m, pre: string, name: string, scheme: string | undefined) => `${pre}${name}${scheme ?? ''}${MARK}`);
+  text = text.replace(BASIC, (m, pre: string, word: string, tok: string) => (unbase64(tok)?.includes(':') ? `${pre}${word}${MARK}` : m));
+  return text.replace(RUN, (m) => {
+    const b = unbase64(m);
+    return b !== null && (keys.creds.has(b) || keys.users.some((u) => b.startsWith(`${u}:`))) ? MARK : m;
+  });
+}
+
+/** The skeletons to take out, and what a Basic credential of the URLs is: the bytes of user:password
+ *  and of each user. */
+type Keys = { longs: string[]; shorts: string[]; creds: Set<string>; users: string[] };
+const NONE: Keys = { longs: [], shorts: [], creds: new Set(), users: [] };
 
 /** The skeletons to take out for secrets. A piece under min (skeleton length) is not searched. At
  *  min = SHORT (the shared rule): null when a query value, user, password or fragment is under SHORT,
@@ -213,6 +268,8 @@ type Keys = { longs: string[]; shorts: string[] };
 function keysOf(secrets: Iterable<string>, min = SHORT): Keys | null {
   const longs = new Set<string>();
   const shorts = new Set<string>();
+  const basicCreds = new Set<string>();
+  const users: string[] = [];
   for (const url of secrets) {
     const p = splitUrl(url);
     let creds: string[] = [];
@@ -229,25 +286,26 @@ function keysOf(secrets: Iterable<string>, min = SHORT): Keys | null {
     let segs = p.path.split('/').filter((s) => s);
     segs = [...segs, ...segs.map(unquote)];
     for (const k of longsOf([url, p.bare, p.netloc, p.host, p.path, p.query, ...creds, ...segs], min)) longs.add(k);
-    const basic = sk(base64(`${unquote(p.user)}:${unquote(p.pw)}`)); // F5 Basic
-    if (p.at && cps(basic) >= min) longs.add(basic);
+    // F5: an Authorization: Basic header the node may print back, in every byte sequence a client sends;
+    // base64 or base64url, padded or not, each in every FORMS spelling (%-encoded, JSON, HTML)
+    const bytes = p.at ? credBytes([p.user, p.pw]) : [];
+    for (const b of bytes) basicCreds.add(b);
+    if (p.at && p.user) users.push(...credBytes([p.user]));
+    const b64s = bytes.map(btoa);
+    const basics = [...b64s, ...b64s.map((b) => b.replace(/\+/g, '-').replace(/\//g, '_'))];
+    for (const k of longsOf([...basics, ...basics.map((b) => b.replace(/=+$/, ''))], min)) longs.add(k);
     if (min === SHORT) for (const s of segs) if (cps(sk(s)) > 0 && cps(sk(s)) < SHORT) shorts.add(s);
   }
   const byKey = [...shorts].sort((a, b) => cps(sk(b)) - cps(sk(a)) || cmp(sk(a), sk(b)) || cmp(a, b));
-  return { longs: order(longs), shorts: byKey.map(sk) };
+  return { longs: order(longs), shorts: byKey.map(sk), creds: basicCreds, users };
 }
 
-/** Standard base64 of the UTF-8 bytes of s (no Buffer: the SDK also runs in browsers). */
-function base64(s: string): string {
-  let bin = '';
-  for (const b of new TextEncoder().encode(s)) bin += String.fromCharCode(b);
-  return btoa(bin);
-}
-
+/** The pieces cut, then the Authorization values, Basic tokens and base64 of a known credential (basic).
+ *  No Buffer: the SDK also runs in browsers. */
 function apply(text: string, keys: Keys): string {
   text = cut(text, keys.longs);
   for (const k of keys.shorts) text = alone(text, k);
-  return text;
+  return basic(text, keys);
 }
 
 /** Text with every piece of every URL in secrets taken out, in every written form (FORMS, and base64
@@ -268,7 +326,7 @@ const KNOWN_MAX = 32;
 
 // The last KNOWN_MAX RPC URLs this process was configured with (rememberSecret), and their keys.
 const known = new Set<string>();
-let knownKeys: Keys = { longs: [], shorts: [] };
+let knownKeys: Keys = NONE;
 
 /** Remember an RPC URL the SDK was configured with: from now on no error text carries any of its
  *  pieces of KNOWN_MIN characters or more. */
@@ -283,10 +341,11 @@ export function rememberSecret(url: string): void {
 /** Test hook: forget every remembered URL. */
 export function __resetSecrets(): void {
   known.clear();
-  knownKeys = { longs: [], shorts: [] };
+  knownKeys = NONE;
 }
 
-/** text with every remembered piece of every remembered RPC URL taken out (rememberSecret). */
+/** text with every remembered piece of every remembered RPC URL taken out (rememberSecret), and every
+ *  Authorization value and Basic token whatever URL it came from. */
 export function redactKnown(text: string): string {
-  return known.size === 0 ? text : apply(text, knownKeys);
+  return known.size === 0 ? basic(text, NONE) : apply(text, knownKeys);
 }
