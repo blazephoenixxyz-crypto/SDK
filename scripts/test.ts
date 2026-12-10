@@ -120,6 +120,58 @@ console.log('no shipped RPC');
   const elsewhere = walk('src').filter((f) => f.endsWith('.ts') && f !== 'thirdParty.ts')
     .filter((f) => /stockguard\.dev|proofofstock\.com/i.test(readFileSync(join('src', f), 'utf8')));
   check('third-party hosts appear only in src/thirdParty.ts', elsewhere.length === 0, elsewhere.join(', '));
+  // 7049: the examples call no blazephoenix.xyz/api/xray route; the site serves no X-Ray API (GET answers 404).
+  // Red on 8fd5c38: examples/phoenix-bot.ts fetched it twice (the token card and /scan).
+  // Mutant: put either fetch back -> red.
+  const exHits = readdirSync('examples').filter((f) => f.endsWith('.ts'))
+    .flatMap((f) => readFileSync(join('examples', f), 'utf8').split('\n')
+      .map((l, i) => (/blazephoenix\.xyz\/api\/xray(?!\/)/.test(l) ? `${f}:${i + 1}` : null)).filter((x) => x !== null));
+  check('examples call no blazephoenix.xyz/api/xray route', exHits.length === 0, exHits.join(', '));
+  // CodeRabbit on PR #42: the /scan reply of examples/phoenix-bot.ts must not escape its handler. Telegram
+  // refuses a web_app button outside a private chat, and the example installs no bot.catch, so an escaped
+  // error stops polling for every chat. The handler is cut from the source, stripped of types and run on stubs.
+  // Red on be7ada3: the group reply carried a web_app button and its failure rejected the handler.
+  // Mutants: drop the try/catch -> red (reply always fails); always use .webApp -> red (group);
+  // always use .url -> red (private); drop the fallback's .catch -> red (reply always fails).
+  {
+    const ts = (await import('typescript')).default;
+    const botSrc = readFileSync(join('examples', 'phoenix-bot.ts'), 'utf8');
+    const head = "bot.command('scan', ";
+    const at = botSrc.indexOf(head);
+    const end = at < 0 ? -1 : botSrc.indexOf('\n});', at);
+    const body = at < 0 || end < 0 ? '' : botSrc.slice(at + head.length, end + 2);
+    check('the /scan handler is found in examples/phoenix-bot.ts', body.startsWith('async (ctx) =>'), body.slice(0, 40));
+    class Kb { b: { kind: string; url: string }[] = [];
+      webApp(_t: string, url: string) { this.b.push({ kind: 'web_app', url }); return this; }
+      url(_t: string, url: string) { this.b.push({ kind: 'url', url }); return this; }
+      row() { return this; } }
+    let handler: ((ctx: any) => Promise<unknown>) | null = null;
+    try {
+      const js = ts.transpileModule(`const h = ${body};`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+      handler = new Function('chainOf', 'card', 'esc', 'linksFooter', 'HTML', 'InlineKeyboard', 'BRAND', `${js}\nreturn h;`)(
+        () => ({ sdk: 'base', label: 'Base' }), (...p: string[]) => p.join('\n'), (s: string) => s, '', { parse_mode: 'HTML' },
+        Kb, { site: 'https://blazephoenix.xyz' });
+    } catch (e) { check('the /scan handler transpiles', false, (e as Error).message); }
+    const run = async (type: string, failAll: boolean) => {
+      const sent: { kind: string }[][] = [];
+      const ctx = { match: 'USDC', chat: { id: 1, type }, reply: async (_t: string, o?: any) => {
+        const kb: { kind: string }[] = o?.reply_markup?.b ?? [];
+        if (failAll) throw new Error('network down');
+        if (type !== 'private' && kb.some((x) => x.kind === 'web_app')) throw new Error('400: BUTTON_TYPE_INVALID');
+        sent.push(kb);
+      } };
+      try { await handler!(ctx); return { ok: true, sent }; } catch (e) { return { ok: false, sent, err: (e as Error).message }; }
+    };
+    if (handler) {
+      const g = await run('group', false);
+      check('/scan in a group: the reply does not escape the handler', g.ok, g.err);
+      check('/scan in a group: the button is a url button', g.sent.length === 1 && g.sent[0].length === 1 && g.sent[0][0].kind === 'url', JSON.stringify(g.sent));
+      const p = await run('private', false);
+      check('/scan in a private chat: the button opens the web app', p.ok && p.sent.length === 1 && p.sent[0][0]?.kind === 'web_app', JSON.stringify(p.sent));
+      const f = await run('private', true);
+      check('/scan: a reply that always fails does not escape the handler', f.ok, f.err);
+    }
+  }
   check('rpc_required when no RPC is configured', true);
   await throwsCode('a client without rpc refuses on-chain calls (rpc_required)',
     () => new BlazePhoenix({ registry: { mode: 'embedded' } }).quote({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 1n }), 'rpc_required');

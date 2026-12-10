@@ -423,7 +423,9 @@ export function toResult(ctx: any, known: any, m: any, tier: any) {
 
 /** What a tier cannot measure, by construction (reported next to every result). */
 export const TIER_LIMITS = {
-  A: ['Nitro chains: block.number seen by contracts is the L1 number; a later-sell gap in L2 blocks does not move it',
+  A: ['every call carries a fixed gas (a Router sale 3,000,000; after an intrinsic-gas retry, a share of the block gas limit): a sale that needs more runs out of gas and reads as a failed sale, so a token whose sale costs more is CONDEMN here (errs toward condemning)',
+    'no direct sale to the pair: a Router sale that fails is not retried as a transfer to the pair and pair.swap, so it is CONDEMN with the direct sale not measured, even when only our route fails',
+    'Nitro chains: block.number seen by contracts is the L1 number; a later-sell gap in L2 blocks does not move it',
     'one later sell, at one point N blocks on (block B+4+N, about N block times later; N in conditions.blocksLater, XrayInput.N, default 100): a tax or limit that turns on by block or time after it, or only in between, is not measured',
     'transfer to the pair: a fee paid to another wallet that donates tokens back into the pair in the same transfer (no swap) offsets the pair balance; no balance read separates it, so that fee is understated',
     'later sell of a fee-on-transfer token: the Router prices it on pair balance minus reserve, so it also takes what the transfer to the pair left in the pair; the seller gets more than the quote and the later sell is NOT_MEASURED (over-credit); that excess is not modelled',
@@ -431,7 +433,8 @@ export const TIER_LIMITS = {
   B: ['tx.origin has code (the injected probe)', 'transfer to the pair: the token contract balance is not read, so its tax is not measured',
     'the quote safety buffer is not read: a tax is MEASURED only when it plus the protocol maximum (10 bps) is below maxTaxBps', 'no later sell (one block)', 'block number/time = pinned block B, not B+1',
     'buy of a fee-on-transfer token: the Router moves it twice (pool to router, router to buyer), each taxed, but the buy tax is read as one move (D = (1 - t) * net), so it is over-stated (conservative), not measured as two'],
-  C: ['tx.origin = the funding address (has code if it is WETH)', 'msg.sender and recipient = Multicall3 (has code)', 'no later sell (one block)', 'no per-step gas (aggregate3Value returns none)', 'block number/time = pinned block B',
+  C: ['no direct sale to the pair: a Router sale that fails is not retried as a transfer to the pair and pair.swap, so it is CONDEMN with the direct sale not measured, even when only our route fails',
+    'tx.origin = the funding address (has code if it is WETH)', 'msg.sender and recipient = Multicall3 (has code)', 'no later sell (one block)', 'no per-step gas (aggregate3Value returns none)', 'block number/time = pinned block B',
     'transfer to the pair: a fee paid to another wallet that donates tokens back into the pair in the same transfer (no swap) offsets the pair balance; no balance read separates it, so that fee is understated',
     'buy of a fee-on-transfer token: the Router moves it twice (pool to router, router to buyer), each taxed, but the buy tax is read as one move (D = (1 - t) * net), so it is over-stated (conservative), not measured as two'],
 };

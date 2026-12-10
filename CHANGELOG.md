@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased — declared X-Ray limits; find labels in llms.txt; the bot example
+
+- `TIER_LIMITS.A` names the fixed gas of each simulated call (a Router sale 3,000,000; after an
+  intrinsic-gas retry, a share of the block gas limit): a sale that needs more reads as a failed
+  sale and is CONDEMN at tier A. A test pins the number to `stepGas`.
+- `TIER_LIMITS.A` and `.C` name that no direct sale to the pair is run: a Router sale that fails
+  there is CONDEMN with the direct sale not measured.
+- `llms.txt`: the "most liquid" label is given only when the first candidate's depth was measured,
+  and no sale is simulated unless `xray` is passed; the X-Ray's default X and Y are derived from the
+  input; passing your own removes only that input-derived targeting: a token can still single out an
+  address it already knows, and at tier B it can recognize the probe by the runtime placed at X
+  whatever X is (at tier C the buyer and seller are Multicall3). The finder's X-Ray is not run when `decimals()` or every depth
+  size went unread: `xray` is absent when `decimals()` was not read and is `{ error }` when no size
+  was measured.
+- `examples/phoenix-bot.ts` no longer calls `blazephoenix.xyz/api/xray`, a route the site does not
+  serve: `/scan` opens the site's X-Ray tab (a web app button in a private chat, a URL button in a
+  group), and a failed reply stays in the handler. Tests keep that route out of the examples and run
+  the `/scan` handler on stubs.
+
 ## Unreleased — lookalike: letters that upper case reads as ASCII
 
 - `lookalike` gives the reason `case folding: U+0131 reads as ASCII I` for a letter outside ASCII that

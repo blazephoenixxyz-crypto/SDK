@@ -385,7 +385,10 @@ never picks one: the result has no `selected` or `best` field, and the choice st
   balances are not known to sit at its address, and any token that is neither the candidate, the
   dollar token nor WETH. No code at an address: `hasCode: false` and no depth is quoted.
 - **Liquidity is not safety.** It can be withdrawn at any time. Pass `xray: { transport }` to run
-  the X-Ray on each candidate with code (off by default).
+  the X-Ray (off by default) on each candidate with code whose `decimals()` was read and whose depth
+  was measured at one size at least: `xray` is absent when `decimals()` was not read or a read
+  failed (`reason`), and is `{ error }` when no size was measured. Here `maxTaxBps` defaults to 500
+  (unlike `runXray`, which has no default); set your own with `xray: { transport, maxTaxBps: 100 }`.
 
 ## Optional third-party signals
 
