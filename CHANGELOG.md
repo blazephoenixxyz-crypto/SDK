@@ -9,8 +9,9 @@
   there is CONDEMN with the direct sale not measured.
 - `llms.txt`: the "most liquid" label is given only when the first candidate's depth was measured,
   and no sale is simulated unless `xray` is passed; the X-Ray's default X and Y are derived from the
-  input, and passing your own keeps a token from singling them out at tiers A and B (at tier C the
-  buyer and seller are Multicall3). The finder's X-Ray is not run when `decimals()` or every depth
+  input; passing your own removes only that input-derived targeting: a token can still single out an
+  address it already knows, and at tier B it can recognize the probe by the runtime placed at X
+  whatever X is (at tier C the buyer and seller are Multicall3). The finder's X-Ray is not run when `decimals()` or every depth
   size went unread: `xray` is absent when `decimals()` was not read and is `{ error }` when no size
   was measured.
 - `examples/phoenix-bot.ts` no longer calls `blazephoenix.xyz/api/xray`, a route the site does not
