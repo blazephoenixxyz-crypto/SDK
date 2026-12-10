@@ -420,7 +420,7 @@ navGapBps(354.17, s.stockguard); // your price vs the NAV, bps; null unless stat
   in a browser, the HTTP cache follows each provider's Cache-Control.
 - **No data of yours in the request:** no wallet, amount, side or RPC URL. Like any HTTP request,
   it reaches the provider from your IP address. In Node the one header is
-  `User-Agent: BlazePhoenix/1.9.0 (sdk)`; in a browser none is added (the browser sends its own).
+  `User-Agent: BlazePhoenix/1.10.0 (sdk)`; in a browser none is added (the browser sends its own).
   Redirects are refused, not followed. Fields are copied
   one by one; the providers' own grades and recommended actions are never passed through.
 - `navGapBps(priceUsd, nav)` is `(price - nav) * 10000 / nav`, rounded half away from zero; `null`

@@ -44,7 +44,7 @@ const POS_CHAINS: Readonly<Record<number, { chain: string; issuer: string }>> = 
 const STRONG_IMPOSTOR_KINDS = new Set(['registry_symbol', 'issuer_name_suffix', 'registry_name']);
 
 /** Sent from Node only, never from a browser. The version is kept equal to package.json by the tests. */
-export const USER_AGENT = 'BlazePhoenix/1.9.0 (sdk)';
+export const USER_AGENT = 'BlazePhoenix/1.10.0 (sdk)';
 
 /** The only part of `fetch` this module uses; `init` is exactly
  *  `{ signal, redirect: 'error', referrerPolicy: 'no-referrer' }` in a browser and `{ signal, headers: { 'user-agent': USER_AGENT }, redirect: 'error' }` in Node. */
