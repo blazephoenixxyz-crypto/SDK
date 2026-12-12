@@ -247,9 +247,9 @@ const checksLine = (c?: QuoteChecks) => {
 // is literally true — the Mini App is Telegram — and still zero-custody.
 const swapBtn = (
   sdkChain: string, tokenIn: string, tokenOut: string,
-  amount?: string, presets = false,
+  amount?: string, presets = false, slippageBps?: number,
 ) => {
-  const link = deepLink({ chain: sdkChain, tokenIn, tokenOut, amount });
+  const link = deepLink({ chain: sdkChain, tokenIn, tokenOut, amount, slippageBps });
   const kb = new InlineKeyboard();
   // The pro-bot "quick buy" pattern — but every preset just PRE-FILLS the Mini
   // App at that size; you still sign in your own wallet. Convenience, not custody.
@@ -709,7 +709,7 @@ bot.command('quote', async (ctx) => {
         + `\n\n${linksFooter}`,
         'Phoenix Check is deterministic (no AI) and fails closed. Verify it against the chain.',
       ),
-      { ...HTML, reply_markup: swapBtn(ch.sdk, inSym, outSym, amt) },
+      { ...HTML, reply_markup: swapBtn(ch.sdk, inSym, outSym, amt, false, slipOf(ctx)) },
     );
   } catch (e) {
     await ctx.reply(`quote failed: ${esc((e as Error).message, 120)}`);
