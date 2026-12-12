@@ -1175,6 +1175,9 @@ export interface DeepLinkOptions {
   tokenOut?: string;
   /** Human units for the pay field (e.g. "0.5"). */
   amount?: string;
+  /** Slippage the user chose, in bps (integer 0-2500), carried as `slip` so
+   *  the site signs the same tolerance the quote card showed. */
+  slippageBps?: number;
   tab?: 'home' | 'swap' | 'staking' | 'airdrop' | 'api';
   baseUrl?: string;
 }
@@ -1188,6 +1191,8 @@ export function deepLink(opts: DeepLinkOptions = {}): string {
   if (opts.tokenIn) sp.set('in', opts.tokenIn);
   if (opts.tokenOut) sp.set('out', opts.tokenOut);
   if (opts.amount) sp.set('amt', opts.amount);
+  const slip = opts.slippageBps;
+  if (slip !== undefined && Number.isInteger(slip) && slip >= 0 && slip <= 2500) sp.set('slip', String(slip));
   return `${base}/?${sp.toString()}`;
 }
 

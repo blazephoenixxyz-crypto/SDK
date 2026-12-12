@@ -247,9 +247,9 @@ const checksLine = (c?: QuoteChecks) => {
 // is literally true — the Mini App is Telegram — and still zero-custody.
 const swapBtn = (
   sdkChain: string, tokenIn: string, tokenOut: string,
-  amount?: string, presets = false,
+  amount?: string, presets = false, slippageBps?: number,
 ) => {
-  const link = deepLink({ chain: sdkChain, tokenIn, tokenOut, amount });
+  const link = deepLink({ chain: sdkChain, tokenIn, tokenOut, amount, slippageBps });
   const kb = new InlineKeyboard();
   // The pro-bot "quick buy" pattern — but every preset just PRE-FILLS the Mini
   // App at that size; you still sign in your own wallet. Convenience, not custody.
@@ -491,8 +491,9 @@ bot.command('slippage', (ctx) => {
     if (arg === 'auto' || arg === 'off') chatSlip.delete(ctx.chat.id);
     else {
       const pct = Number(arg.replace('%', ''));
-      if (!Number.isFinite(pct) || pct < 0 || pct > 50) {
-        return ctx.reply('give a percent between 0 and 50, e.g. /slippage 0.5  (or /slippage auto)');
+      // 25 % = the site's ceiling and deepLink's: every accepted cap reaches the Swap link.
+      if (!Number.isFinite(pct) || pct < 0 || pct > 25) {
+        return ctx.reply('give a percent between 0 and 25, e.g. /slippage 0.5  (or /slippage auto)');
       }
       chatSlip.set(ctx.chat.id, Math.round(pct * 100)); // percent → bps
     }
@@ -709,7 +710,7 @@ bot.command('quote', async (ctx) => {
         + `\n\n${linksFooter}`,
         'Phoenix Check is deterministic (no AI) and fails closed. Verify it against the chain.',
       ),
-      { ...HTML, reply_markup: swapBtn(ch.sdk, inSym, outSym, amt) },
+      { ...HTML, reply_markup: swapBtn(ch.sdk, inSym, outSym, amt, false, slipOf(ctx)) },
     );
   } catch (e) {
     await ctx.reply(`quote failed: ${esc((e as Error).message, 120)}`);

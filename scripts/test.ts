@@ -2136,6 +2136,11 @@ console.log('misc');
     eq('a caller that passes its own redirect keeps it (control)', seen, [['caller', 'follow']]);
   }
   eq('deep link', deepLink({ chain: 'base', tokenIn: 'ETH', tokenOut: 'BZPX', amount: '0.5' }), 'https://blazephoenix.xyz/?tab=swap&chain=8453&in=ETH&out=BZPX&amt=0.5');
+  eq('deep link carries slippage', deepLink({ chain: 'base', tokenIn: 'ETH', tokenOut: 'USDC', amount: '0.5', slippageBps: 10 }), 'https://blazephoenix.xyz/?tab=swap&chain=8453&in=ETH&out=USDC&amt=0.5&slip=10');
+  eq('deep link carries zero slippage', deepLink({ tokenIn: 'ETH', slippageBps: 0 }), 'https://blazephoenix.xyz/?tab=swap&in=ETH&slip=0');
+  for (const bad of [-1, 2501, 1.5, NaN]) {
+    eq(`deep link drops invalid slippage ${bad}`, deepLink({ tokenIn: 'ETH', slippageBps: bad }), 'https://blazephoenix.xyz/?tab=swap&in=ETH');
+  }
 }
 
 // ── error contract: every failure of a public method is a BlazeError with a stable code ──
