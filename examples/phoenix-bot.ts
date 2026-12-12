@@ -491,8 +491,9 @@ bot.command('slippage', (ctx) => {
     if (arg === 'auto' || arg === 'off') chatSlip.delete(ctx.chat.id);
     else {
       const pct = Number(arg.replace('%', ''));
-      if (!Number.isFinite(pct) || pct < 0 || pct > 50) {
-        return ctx.reply('give a percent between 0 and 50, e.g. /slippage 0.5  (or /slippage auto)');
+      // 25 % = the site's ceiling and deepLink's: every accepted cap reaches the Swap link.
+      if (!Number.isFinite(pct) || pct < 0 || pct > 25) {
+        return ctx.reply('give a percent between 0 and 25, e.g. /slippage 0.5  (or /slippage auto)');
       }
       chatSlip.set(ctx.chat.id, Math.round(pct * 100)); // percent → bps
     }
