@@ -14,7 +14,15 @@ import { routeIsConsistent } from './checks.js';
 import { BlazeError } from './errors.js';
 import type { Address, Hex, Route } from './types.js';
 
+/** A minimum out is a uint256 in base units: a bigint >= 0 (or a safe integer number >= 0). Anything else,
+ *  a negative value above all, is refused here, never read as "no minimum" nor left to the ABI encoder. */
+export function assertMinOut(name: string, v: unknown): void {
+  const ok = typeof v === 'bigint' ? v >= 0n : typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
+  if (!ok) throw new BlazeError('bad_request', `${name} must be an integer >= 0 in base units`);
+}
+
 export function encodeSwapExactIn(route: Route, amountIn: bigint, userMinOut: bigint, recipient: Address, deadline: bigint): Hex {
+  assertMinOut('userMinOut', userMinOut);
   return encodeFunctionData({
     abi: ROUTER_ABI,
     functionName: 'swapExactIn',
@@ -23,6 +31,7 @@ export function encodeSwapExactIn(route: Route, amountIn: bigint, userMinOut: bi
 }
 
 export function encodeSwapExactInNative(route: Route, userMinOut: bigint, recipient: Address, deadline: bigint): Hex {
+  assertMinOut('userMinOut', userMinOut);
   return encodeFunctionData({
     abi: ROUTER_ABI,
     functionName: 'swapExactInNative',
@@ -33,6 +42,7 @@ export function encodeSwapExactInNative(route: Route, userMinOut: bigint, recipi
 export function encodeSwapBestExactIn(
   tokenIn: Address, tokenOut: Address, amountIn: bigint, userMinOut: bigint, recipient: Address, deadline: bigint,
 ): Hex {
+  assertMinOut('userMinOut', userMinOut);
   return encodeFunctionData({
     abi: ROUTER_ABI,
     functionName: 'swapBestExactIn',
@@ -88,6 +98,7 @@ export function verifySwapExactIn(data: Hex, want: SwapExpectation): DecodedSwap
   if (got.deadline !== want.deadline) bad.push(`deadline ${got.deadline} ≠ ${want.deadline}`);
   // `bigint < undefined` is false: a missing floor would pass any minimum. Only a bigint is a floor.
   if (typeof want.minOutAtLeast !== 'bigint') bad.push(`minOutAtLeast ${String(want.minOutAtLeast)} is not a bigint`);
+  else if (want.minOutAtLeast < 0n) bad.push(`minOutAtLeast ${want.minOutAtLeast} is negative`);
   else if (got.userMinOut < want.minOutAtLeast) bad.push(`userMinOut ${got.userMinOut} < required ${want.minOutAtLeast}`);
   if (got.userMinOut === 0n) bad.push('userMinOut is zero');
   if (!routeIsConsistent(got.route, want.tokenIn, want.tokenOut)) bad.push('route does not connect tokenIn → tokenOut');
@@ -103,6 +114,7 @@ export function verifySwapExactIn(data: Hex, want: SwapExpectation): DecodedSwap
 /** Re-encode verified swapExactIn bytes with a TIGHTER minimum. The route and
  *  every other field are carried over from the Quoter's own encoding. */
 export function tightenMinOut(data: Hex, minOut: bigint): Hex {
+  assertMinOut('minOut', minOut);
   const d = decodeSwapExactIn(data);
   if (minOut <= d.userMinOut) return data;
   return encodeSwapExactIn(d.route, d.amountIn, minOut, d.recipient, d.deadline);

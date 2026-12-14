@@ -5,6 +5,7 @@
 
 import { encodeFunctionData } from 'viem';
 import { ERC20_ABI, ROUTER_ABI, WETH_ABI } from './abis.js';
+import { assertMinOut } from './calldata.js';
 import { CHAINS, PERMIT2, resolveChain } from './constants.js';
 import { Registry } from './registry.js';
 import type { Address, ChainRef, Hex, Route, TxRequest } from './types.js';
@@ -107,6 +108,7 @@ export function encodeSwapExactInWithPermit2(
   route: Route, amountIn: bigint, userMinOut: bigint, recipient: Address, deadline: bigint,
   permit: Permit2Transfer, signature: Hex,
 ): Hex {
+  assertMinOut('userMinOut', userMinOut);
   return encodeFunctionData({
     abi: ROUTER_ABI,
     functionName: 'swapExactInWithPermit2',

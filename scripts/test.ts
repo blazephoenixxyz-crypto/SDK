@@ -19,7 +19,7 @@ import { fromCoinGecko } from '../src/find/sources.js';
 import { findToken } from '../src/find/index.js';
 import { RpcRouter, isAllowedRpcUrl, redact, rpcFromEnv, scrubUrls, transportFrom } from '../src/rpc.js';
 import {
-  decodeSwapExactIn, encodeSwapExactIn, minOutFor, tightenMinOut, verifySwapExactIn,
+  decodeSwapExactIn, encodeSwapBestExactIn, encodeSwapExactIn, encodeSwapExactInNative, minOutFor, tightenMinOut, verifySwapExactIn,
 } from '../src/calldata.js';
 import { executionCheck, phoenixCheck } from '../src/checks.js';
 import { BlazeError, decodeBlazeError, decodeRevertData, untrustedText } from '../src/errors.js';
@@ -2364,6 +2364,48 @@ for (const leak of LEAKS) {
     }
     const q = await blaze.quote({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 2 ** 53 - 1 as never });
     eq('a safe integer number amountIn still quotes, exactly (control)', q.amountIn, 2n ** 53n - 1n);
+  }
+  // 5701 — a negative userMinOut as a bigint skipped the INT pattern of pair(): quote() read it as "no minimum"
+  // (`userMinOut > 0n` picks previewPlan) and answered, quoteBatch did the same, buildSwap refused it only through
+  // min_implausible. The exported encoders threw viem's own range error, not a BlazeError; tightenMinOut returned the
+  // bytes as they were; verifySwapExactIn took a negative minOutAtLeast as a floor every encoding clears.
+  // Red on 338ebd0. Mutants, each turns its own lines red: drop the minimum check in pair() (quote, quoteBatch,
+  // buildSwap); drop it in encodeSwapExactIn, encodeSwapExactInNative, encodeSwapBestExactIn,
+  // encodeSwapExactInWithPermit2 or tightenMinOut; drop the negative minOutAtLeast check in verifySwapExactIn.
+  {
+    const { encodeSwapExactInWithPermit2 } = await import('../src/erc20.js');
+    const R = mkRoute(WETH, USDC, 10n ** 18n, 3_000_000_000n);
+    const DL = 2_000_000_000n;
+    const permit = { permitted: { token: WETH, amount: 10n ** 18n }, nonce: 1n, deadline: DL };
+    const honest = encodeSwapExactIn(R, 10n ** 18n, 2_700_000_000n, ME, DL);
+    for (const m of [-1n, -(2n ** 255n), -1, 1.5, '-1', Number.NaN]) {
+      const n = typeof m === 'string' ? `'${m}'` : typeof m === 'bigint' ? `${m}n` : String(m);
+      if (typeof m === 'bigint' || typeof m === 'string') {
+        await throwsCode(`quote(userMinOut ${n}) → bad_request`,
+          () => blaze.quote({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 10n ** 18n, userMinOut: m as never }), 'bad_request');
+        await throwsCode(`buildSwap(userMinOut ${n}) → bad_request`,
+          () => blaze.buildSwap({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 10n ** 18n, recipient: ME, userMinOut: m as never }), 'bad_request');
+        const [b] = await blaze.quoteBatch([{ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 10n ** 18n, userMinOut: m as never }]);
+        eq(`quoteBatch(userMinOut ${n}) → bad_request inline`, b.ok ? 'ok' : b.error.code, 'bad_request');
+      }
+      await throwsCode(`encodeSwapExactIn(userMinOut ${n}) → bad_request`, () => encodeSwapExactIn(R, 10n ** 18n, m as never, ME, DL), 'bad_request');
+      await throwsCode(`encodeSwapExactInNative(userMinOut ${n}) → bad_request`, () => encodeSwapExactInNative(R, m as never, ME, DL), 'bad_request');
+      await throwsCode(`encodeSwapBestExactIn(userMinOut ${n}) → bad_request`, () => encodeSwapBestExactIn(WETH, USDC, 10n ** 18n, m as never, ME, DL), 'bad_request');
+      await throwsCode(`encodeSwapExactInWithPermit2(userMinOut ${n}) → bad_request`,
+        () => encodeSwapExactInWithPermit2(R, 10n ** 18n, m as never, ME, DL, permit, '0x'), 'bad_request');
+      await throwsCode(`tightenMinOut(minOut ${n}) → bad_request`, () => tightenMinOut(honest, m as never), 'bad_request');
+    }
+    await throwsCode('verifySwapExactIn(minOutAtLeast -1n) → calldata_mismatch',
+      () => verifySwapExactIn(honest, { tokenIn: WETH, tokenOut: USDC, amountIn: 10n ** 18n, recipient: ME, deadline: DL, minOutAtLeast: -1n }), 'calldata_mismatch');
+    // Controls: 0 is still "no minimum" for a request, and the boundary values still encode and verify.
+    const q0 = await blaze.quote({ chain: 'base', tokenIn: 'WETH', tokenOut: 'USDC', amountIn: 10n ** 18n, userMinOut: 0n });
+    check('quote(userMinOut 0n) still quotes (control)', q0.amountOut > 0n);
+    eq('encodeSwapExactIn(userMinOut 0n and the number 1) still encodes (control)',
+      [decodeSwapExactIn(encodeSwapExactIn(R, 10n ** 18n, 0n, ME, DL)).userMinOut, decodeSwapExactIn(encodeSwapExactIn(R, 10n ** 18n, 1 as never, ME, DL)).userMinOut], [0n, 1n]);
+    eq('encodeSwapExactIn(userMinOut 2^256 − 1) still encodes (control)', decodeSwapExactIn(encodeSwapExactIn(R, 10n ** 18n, 2n ** 256n - 1n, ME, DL)).userMinOut, 2n ** 256n - 1n);
+    eq('tightenMinOut(minOut 0n) returns the bytes unchanged (control)', tightenMinOut(honest, 0n), honest);
+    eq('verifySwapExactIn(minOutAtLeast 0n) still verifies honest bytes (control)',
+      verifySwapExactIn(honest, { tokenIn: WETH, tokenOut: USDC, amountIn: 10n ** 18n, recipient: ME, deadline: DL, minOutAtLeast: 0n }).userMinOut, 2_700_000_000n);
   }
   // The zero address passes HEX_ADDR: a swap to it burns the output. The API refuses it (bad_recipient).
   // Red on 4b47e46 (buildSwap encoded recipient 0x0). Mutant: drop the zero-address check in buildSwap (red: the 0x0 line).
