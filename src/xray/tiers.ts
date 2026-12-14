@@ -6,7 +6,7 @@
 // classifyRpcReply (rpc.ts, decision (c): an HTTP 4xx JSON-RPC error body is that error); tierVerdict is a meet().
 import { encodeFunctionData, decodeFunctionResult } from 'viem';
 import { QUOTER_ABI, ROUTER_ABI, ERC20_ABI, MC3_ABI, MC3, PROBE } from './abi.js';
-import { classifyRpcReply } from './rpc.js';
+import { classifyRpcReply, INVALID_PARAMS } from './rpc.js';
 import { meet, type Verdict } from './lattice.js';
 
 export const TIER_ORDER = ['A', 'B', 'C']; // most faithful first
@@ -64,7 +64,8 @@ export function classifyProbe(tier: any, resp: any) {
     return rs[0].success ? { cls: 'ok' } : { cls: 'reverted', why: 'probe reverted' };
   }
   // -32601 may carry `data` (JSON-RPC 2.0 §5.1): a missing method is a missing tier before any revert reading.
-  if (!pe.missing && (pe.code === 3 || pe.data !== undefined)) return { cls: 'reverted', why: 'probe reverted' };
+  // -32602 (invalid params, data null or not) is a refused override, so it steps down like a missing tier.
+  if (!pe.missing && pe.code !== INVALID_PARAMS && (pe.code === 3 || pe.data !== undefined)) return { cls: 'reverted', why: 'probe reverted' };
   return { cls: 'down', code: pe.code ?? null, why: `probe error ${pe.code ?? '?'}` };
 }
 

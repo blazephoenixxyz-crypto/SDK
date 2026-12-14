@@ -12,6 +12,8 @@ export type RpcClass =
 
 const UNAVAILABLE = { cls: 'unavailable', why: 'provider unavailable' } as const;
 export const METHOD_NOT_FOUND = -32601;
+/** JSON-RPC 2.0 §5.1 invalid params: a refused request (an override the node does not take), never an executed revert. */
+export const INVALID_PARAMS = -32602;
 // 12 = dRPC "Can't route your request" (R-rpc.md:51,81): a routing limit, provider unavailable, never a missing tier.
 const RATE_LIMITED = new Set([429, -32005, 12]);
 
