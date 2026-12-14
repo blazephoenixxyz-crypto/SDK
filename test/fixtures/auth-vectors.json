@@ -1,0 +1,160 @@
+{
+ "_doc": "Shared Authorization-value and Basic-token vectors: identical bytes in @blazephoenix/sdk (test/fixtures/auth-vectors.json), @blazephoenix/mcp (scripts/fixtures/auth-vectors.json) and the Hermes plugin (tests/fixtures/auth-vectors.json), pinned by sha256 in each. expect is the redactor's answer for text with secrets configured, written by hand.",
+ "mark": "[redacted]",
+ "cases": [
+  {
+   "name": "auth-param: one quoted param",
+   "secrets": [],
+   "text": "Authorization: Digest response=\"secretvalue\"",
+   "expect": "Authorization: Digest [redacted]"
+  },
+  {
+   "name": "auth-param: one quoted param, then a period",
+   "secrets": [],
+   "text": "Authorization: Digest response=\"secretvalue\".",
+   "expect": "Authorization: Digest [redacted]"
+  },
+  {
+   "name": "auth-param: quoted pair inside the value",
+   "secrets": [],
+   "text": "Authorization: Digest response=\"sec\\\"retvalue\"",
+   "expect": "Authorization: Digest [redacted]"
+  },
+  {
+   "name": "auth-param: spaces around '='",
+   "secrets": [],
+   "text": "Proxy-Authorization: Digest username = \"alice\", response = \"secretvalue\"",
+   "expect": "Proxy-Authorization: Digest [redacted]"
+  },
+  {
+   "name": "auth-param: tab and space around '=' then compact params",
+   "secrets": [],
+   "text": "Authorization: Digest username\t= \"user9\", realm=\"rpc\", response=\"PRIVATE\"",
+   "expect": "Authorization: Digest [redacted]"
+  },
+  {
+   "name": "auth-param: spaces around '=' and no scheme",
+   "secrets": [],
+   "text": "Authorization: username = \"alice\"",
+   "expect": "Authorization: [redacted]"
+  },
+  {
+   "name": "auth-param: a list, then a token with no '='",
+   "secrets": [],
+   "text": "Authorization: Bearer a=b,c=d,e",
+   "expect": "Authorization: Bearer [redacted]"
+  },
+  {
+   "name": "auth-param: control, token holding '=' and ','",
+   "secrets": [],
+   "text": "Authorization: Bearer abc=def,ghi",
+   "expect": "Authorization: Bearer [redacted]"
+  },
+  {
+   "name": "auth-param: control, compact list",
+   "secrets": [],
+   "text": "Authorization: Digest username=\"u\",response=\"secretvalue\"",
+   "expect": "Authorization: Digest [redacted]"
+  },
+  {
+   "name": "auth-param: a space after '=' before a quote",
+   "secrets": [],
+   "text": "Authorization: Digest realm= \"rpc\", response= \"secretvalue\"",
+   "expect": "Authorization: Digest [redacted]"
+  },
+  {
+   "name": "auth-param: control, a padded base64 token then a word",
+   "secrets": [],
+   "text": "Authorization: Basic dXNlcjk6cGE1NXcwcmRYWVo= end",
+   "expect": "Authorization: Basic [redacted] end"
+  },
+  {
+   "name": "auth-param: JSON-escaped quotes",
+   "secrets": [],
+   "text": "{\"Authorization\":\"Digest username=\\\"u\\\", response=\\\"secretvalue\\\"\"}",
+   "expect": "{\"Authorization\":\"Digest [redacted]\"}"
+  },
+  {
+   "name": "basic: comma after the token",
+   "secrets": [],
+   "text": "proxy said BASIC Zm9vOmJhcg==, denied",
+   "expect": "proxy said BASIC [redacted], denied"
+  },
+  {
+   "name": "basic: period after the token",
+   "secrets": [],
+   "text": "proxy said Basic Zm9vOmJhcg==.",
+   "expect": "proxy said Basic [redacted]."
+  },
+  {
+   "name": "basic: parenthesis after the token",
+   "secrets": [],
+   "text": "call reverted: Error(Basic Zm9vOmJhcg==)",
+   "expect": "call reverted: Error(Basic [redacted])"
+  },
+  {
+   "name": "basic: parenthesis after the token, unrelated URL configured",
+   "secrets": [
+    "https://rpc.example.org/v2/abcdefgh12345678"
+   ],
+   "text": "call reverted: Error(Basic Zm9vOmJhcg==)",
+   "expect": "call reverted: Error(Basic [redacted])"
+  },
+  {
+   "name": "basic: percent-encoded padding",
+   "secrets": [],
+   "text": "Basic dXNlcjk6dPhrZW4xMjM0NQ%3D%3D",
+   "expect": "Basic [redacted]%3D%3D"
+  },
+  {
+   "name": "basic: control, words and a realm",
+   "secrets": [],
+   "text": "basic auth failed; Basic realm=\"rpc\"",
+   "expect": "basic auth failed; Basic realm=\"rpc\""
+  },
+  {
+   "name": "order: a path segment is the header name",
+   "secrets": [
+    "https://rpc.example.org/authorization/"
+   ],
+   "text": "Authorization: Bearer opaque-token-123",
+   "expect": "[redacted]: Bearer [redacted]"
+  },
+  {
+   "name": "order: the user is the header name",
+   "secrets": [
+    "https://authorization:pa55word99@rpc.example.org/"
+   ],
+   "text": "Authorization: Bearer PRIVATE_TOKEN",
+   "expect": "[redacted]: Bearer [redacted]"
+  },
+  {
+   "name": "order: the known user with a longer password, its base64 prefix configured",
+   "secrets": [
+    "https://user99:pa55word@rpc.example.org/"
+   ],
+   "text": "node said dXNlcjk5OnBhNTV3b3JkRVhUUkFfUFJJVkFURQ== bad",
+   "expect": "node said [redacted] bad"
+  },
+  {
+   "name": "order: a Basic token runs into the header name, a token after the auth-param list",
+   "secrets": [],
+   "text": "Basic dXNlcjpwYXNzd28Authorization: Digest username=\"a\"dXNlcjpwYXNz",
+   "expect": "Basic [redacted]: Digest [redacted]"
+  },
+  {
+   "name": "order: a cut piece glued before Basic",
+   "secrets": [
+    "https://rpc.example.org/v3/KEY1234567890abcdef"
+   ],
+   "text": "node said KEY1234567890abcdefBasic b3RoZXI6aHVudGVyMg== bad",
+   "expect": "node said [redacted]Basic [redacted] bad"
+  },
+  {
+   "name": "basic: two Basic tokens with no gap",
+   "secrets": [],
+   "text": "Basic dXNlcjE6cGFzczE=Basic b3RoZXI6aHVudGVyMg==",
+   "expect": "Basic [redacted]Basic [redacted]"
+  }
+ ]
+}
