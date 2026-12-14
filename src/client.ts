@@ -22,7 +22,7 @@ import {
   ERC20_ABI, QUOTER_ABI, ROUTER_ABI, SOLVER_ABI, STAKING_SOLVENCY_ABI,
 } from './abis.js';
 import {
-  encodeSwapBestExactIn, encodeSwapExactIn, encodeSwapExactInNative, minOutFor, tightenMinOut,
+  assertMinOut, encodeSwapBestExactIn, encodeSwapExactIn, encodeSwapExactInNative, minOutFor, tightenMinOut,
   verifySwapExactIn,
 } from './calldata.js';
 import { executionCheck, phoenixCheck, routeIsConsistent, type ExactReading } from './checks.js';
@@ -340,6 +340,7 @@ export class BlazePhoenix {
         throw new BlazeError('bad_request', 'userMinOut as a number must be a safe integer — pass a bigint or a decimal string');
       }
       userMinOut = BigInt(req.userMinOut);
+      assertMinOut('userMinOut', userMinOut);
     }
     return { tIn, tOut, amountIn, userMinOut };
   }
