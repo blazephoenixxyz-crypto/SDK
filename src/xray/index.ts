@@ -67,7 +67,8 @@ function* xrayProgram(input: XrayInput, io: Io): Gen<XrayReport> {
   const N = input.N ?? 100;
   const blk = yield* pinBlock(input.chainId, getAddress(input.token));
   io.pin({ number: BigInt(blk.number), hash: blk.hash });
-  const ids = { X: actor(input, 'X'), Y: actor(input, 'Y') };
+  // F, the tier A read forwarder (tiers.ts READ_FORWARDER), is never given: always drawn from the salt.
+  const ids = { X: actor(input, 'X'), Y: actor(input, 'Y'), F: getAddress('0x' + keccak256(toHex(`blazephoenix-xray:F:${input.salt}:${inputHash(input)}`)).slice(-40)) };
   const fr = fractions(input.salt);
   const mk = (o: any = {}) => makeCtx(input.chainId, input.token, blk, { buyIn: input.amountIn, N, mode: 'd4', fr, ...o }, ids);
   const sc0 = blk.code?.token === false

@@ -12,7 +12,7 @@ import { classifyProbe, prepareA, prepareB, prepareC, prepareProbe, l1Gas, GAS_B
 import { fakeNode, drive, fakeBlk, TOKEN, BPC_TRANSFER, type FakeOpts } from './fake.js';
 
 const hex = (n: bigint | number) => '0x' + BigInt(n).toString(16);
-const IDS = { X: '0x' + '11'.repeat(20), Y: '0x' + '22'.repeat(20) };
+const IDS = { X: '0x' + '11'.repeat(20), Y: '0x' + '22'.repeat(20), F: '0x' + 'f5'.repeat(20) };
 const BLK = fakeBlk();
 const mkFor = (chainId: number) => (o: any = {}) => makeCtx(chainId, TOKEN, BLK, { buyIn: 10n ** 15n, N: 100, mode: 'd4', ...o }, IDS);
 const mk = mkFor(8453);

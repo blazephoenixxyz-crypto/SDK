@@ -9,6 +9,7 @@ import { readFileSync } from 'node:fs';
 import { decodeFunctionData, encodeFunctionResult, encodeErrorResult, getAddress } from 'viem';
 import { QUOTER_ABI, ROUTER_ABI, ERC20_ABI, MC3_ABI, MC3, PROBE } from '../../src/xray/abi.js';
 import { XRAY_DEPLOYMENTS } from '../../src/xray/ctx.js';
+import { READ_FORWARDER } from '../../src/xray/tiers.js';
 import type { Rpc } from '../../src/xray/step.js';
 
 const FX = JSON.parse(readFileSync(new URL('./fixtures/base-56632655-code.json', import.meta.url), 'utf8'));
@@ -182,6 +183,23 @@ function exec(st: any, o0: FakeOpts, weth: string, actor: string, to: string, da
   }
   return rev('0x');
 }
+/** For a harness with its own exec(): a call to the read forwarder injected in the first block, as the call the
+ *  forwarder makes (sender F, its target, its calldata); null for any other call. */
+export function forwardedRead(bsc: any[], c: any): { actor: string; to: string; data: string } | null {
+  const ov = bsc[0]?.stateOverrides ?? {};
+  if (!Object.keys(ov).some((k) => lc(k) === lc(c.to) && String(ov[k].code ?? '').startsWith(READ_FORWARDER))) return null;
+  return { actor: c.to, to: '0x' + String(c.data).slice(2, 42), data: '0x' + String(c.data).slice(42) };
+}
+/** A call to the read forwarder (tiers.ts READ_FORWARDER, injected by a code override): its STATICCALL of target ++
+ *  calldata. A static frame cannot write, so the token records nothing (no gate, no history) and any function of the
+ *  fake that moves state reverts. */
+function readStatic(st: any, o: FakeOpts, weth: string, F: string, data: string, meta: CallMeta) {
+  const target = '0x' + String(data).slice(2, 42), inner = '0x' + String(data).slice(42);
+  let fn = '';
+  try { fn = decodeFunctionData({ abi: ERC20_ABI as any, data: inner as `0x${string}` }).functionName; } catch { /* not a read */ }
+  if (fn !== 'balanceOf' && fn !== 'totalSupply') return { ok: false, ret: '0x' };
+  return exec(st, { ...o, gate: undefined }, weth, F, target, inner, 0n, meta);
+}
 export function rungOf(req: any) {
   if (req.method === 'eth_simulateV1') return req.params[0].blockStateCalls[0].blockOverrides?.prevRandao ? 'A:d4' : 'A:d2';
   return lc(req.params[0].to) === lc(MC3) ? 'C' : 'B';
@@ -230,12 +248,14 @@ export function fakeNode(o: FakeOpts = {}) {
       if (o.nitroLater && bsc.some((b: any) => b.blockOverrides?.number && b.calls.length && !b.blockOverrides.baseFeePerGas)) return E(-38013, 'err: intrinsic gas too low (supplied gas 30000000)');
       if (o.l1gasErr && bsc.some((b: any) => b.calls.some((c: any) => BigInt(c.gas) < 500000n))) return E(-38013, 'err: intrinsic gas too low (supplied gas 400000)');
       const st = {};
+      const ov = bsc[0]?.stateOverrides ?? {};
+      const fwd = (a: string) => Object.keys(ov).some((k) => lc(k) === lc(a) && String(ov[k].code ?? '').startsWith(READ_FORWARDER));
       const bf = BigInt(header(LATEST - 10).baseFeePerGas);
       return R(bsc.map((b: any, i: number) => ({ number: hex(1 + i), timestamp: b.blockOverrides?.time ?? '0x1', calls: b.calls.map((c: any) => {
         const meta: CallMeta = { gas: c.gas ? BigInt(c.gas) : null, maxFee: c.maxFeePerGas ? BigInt(c.maxFeePerGas) : null, prio: c.maxPriorityFeePerGas ? BigInt(c.maxPriorityFeePerGas) : null,
           gasPrice: c.maxFeePerGas ? (BigInt(c.maxFeePerGas) < bf + BigInt(c.maxPriorityFeePerGas ?? 0) ? BigInt(c.maxFeePerGas) : bf + BigInt(c.maxPriorityFeePerGas ?? 0)) : null,
           blk: b.blockOverrides?.number ? parseInt(b.blockOverrides.number, 16) - (LATEST - 10) : i + 1, baseFee: bf };
-        const r = exec(st, o, weth, c.from, c.to, c.data, c.value ? BigInt(c.value) : 0n, meta);
+        const r = fwd(c.to) ? readStatic(st, o, weth, c.to, c.data, meta) : exec(st, o, weth, c.from, c.to, c.data, c.value ? BigInt(c.value) : 0n, meta);
         // Nitro (l1gasErr) counts the L1 poster gas in gasUsed, so a call's measured gas is above the 500,000 floor.
         const gu = o.l1gasErr ? '0x7a120' : '0x5208';
         return r.ok ? { status: '0x1', returnData: r.ret, gasUsed: gu, logs: [] }

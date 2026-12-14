@@ -80,8 +80,9 @@ export function fractions(salt: string): { sellFracBps: bigint; transferFracBps:
   return { sellFracBps: pick(FRACTION_RANGES.sellFracBps, 0), transferFracBps: pick(FRACTION_RANGES.transferFracBps, 1), poolFracBps: pick(FRACTION_RANGES.poolFracBps, 2) };
 }
 
-export function makeCtx(chainId: number, token: string, blk: Blk, { buyIn, N, mode, clock = 'measured', gas = 'fixed', fr }: any, ids: { X: string; Y: string }) {
+export function makeCtx(chainId: number, token: string, blk: Blk, { buyIn, N, mode, clock = 'measured', gas = 'fixed', fr }: any, ids: { X: string; Y: string; F: string }) {
   if (!ids?.X || !ids?.Y) throw new Error('makeCtx: X and Y come from the caller');
+  if (!ids.F) throw new Error('makeCtx: the read forwarder F comes from the caller');
   const d = XRAY_DEPLOYMENTS[chainId];
   const h = blk.headers;
   const fee = feeFor(blk);
@@ -90,7 +91,7 @@ export function makeCtx(chainId: number, token: string, blk: Blk, { buyIn, N, mo
     if (k === 5) return { number: '0x' + (blk.number + 4 + N).toString(16), ...(clock === 'node' ? {} : { time: '0x' + laterTime.toString(16) }), ...(mode === 'd4' ? { prevRandao: h[4].mixHash, feeRecipient: h[4].miner, gasLimit: h[4].gasLimit } : {}) };
     return mode === 'd4' ? { prevRandao: h[k].mixHash, feeRecipient: h[k].miner, time: h[k].timestamp, gasLimit: h[k].gasLimit } : undefined;
   };
-  return { chainId, token: getAddress(token), router: d.router, quoter: d.quoter, weth: d.weth, X: getAddress(ids.X), Y: getAddress(ids.Y), funder: d.weth,
+  return { chainId, token: getAddress(token), router: d.router, quoter: d.quoter, weth: d.weth, X: getAddress(ids.X), Y: getAddress(ids.Y), F: getAddress(ids.F), funder: d.weth,
     buyIn: B(buyIn), sellFracBps: 5000n, transferFracBps: 1000n, poolFracBps: 1000n, ...fr, block: blk, deadline: blk.timestamp + 3600n,
     laterDeadline: (clock === 'node' ? laterTime + 12n * B(N) : laterTime) + 600n, N, dt, laterTime, mode, clock, gas, gasLimit: B(h[0].gasLimit), blockOverrides: bo,
     fee, xBalance: B(buyIn) + 200_000_000n * fee.maxFee };

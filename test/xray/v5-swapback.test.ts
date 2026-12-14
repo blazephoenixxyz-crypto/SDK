@@ -12,7 +12,7 @@ import { measure, instrumentVerdict } from '../../src/xray/measure.js';
 import { QUOTER_ABI, ROUTER_ABI, ERC20_ABI, MC3_ABI, MC3 } from '../../src/xray/abi.js';
 import { XRAY_DEPLOYMENTS } from '../../src/xray/ctx.js';
 import { TIER_LIMITS } from '../../src/xray/tiers.js';
-import { fakeNode, isProbe, TOKEN, POOL, RATE, RESERVE } from './fake.js';
+import { fakeNode, isProbe, forwardedRead, TOKEN, POOL, RATE, RESERVE } from './fake.js';
 
 const BPS = 10_000n, FEE = 28n;
 const lc = (a: unknown) => String(a).toLowerCase();
@@ -97,7 +97,8 @@ function sbNode(sb: Sb, probe?: Record<string, unknown>) {
     if (req.method === 'eth_simulateV1' && !isProbe(req)) {
       const st = {};
       return { jsonrpc: '2.0', id: 1, result: req.params[0].blockStateCalls.map((b: any, i: number) => ({ number: '0x' + (1 + i).toString(16), timestamp: b.blockOverrides?.time ?? '0x1', calls: b.calls.map((c: any) => {
-        const r = exec(st, sb, weth, c.from, c.to, c.data, c.value ? BigInt(c.value) : 0n);
+        const fr = forwardedRead(req.params[0].blockStateCalls, c);
+        const r = fr ? exec(st, sb, weth, fr.actor, fr.to, fr.data, 0n) : exec(st, sb, weth, c.from, c.to, c.data, c.value ? BigInt(c.value) : 0n);
         return r.ok ? { status: '0x1', returnData: r.ret, gasUsed: '0x5208', logs: [] } : { status: '0x0', returnData: '0x', gasUsed: '0x5208', logs: [], error: { code: 3, message: 'execution reverted', data: r.ret } }; }) })) };
     }
     if (req.method === 'eth_call' && lc(req.params[0].to) === lc(MC3) && !isProbe(req)) {

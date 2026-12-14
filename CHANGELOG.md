@@ -21,7 +21,13 @@
   Supply minted inside a move (a fee hidden by a mint to the pair) makes that move's reading not
   identifiable. The supply reads add up to 8 reads at tier C (10 at tier A): the tier C `eth_call` asks
   for up to 2,400,000 more gas.
-- `TIER_LIMITS` A, B and C state the actor-history, amounts and continuity limits.
+- Reads (tier A): every balance and `totalSupply()` read goes through a forwarder that
+  `STATICCALL`s the token, injected by a code override at an address drawn from the salt (its code
+  hash changes per run), never as a transaction of the actor, so a token cannot mark an account that
+  reads its balance by transaction. Tier B's injected probe already read by `STATICCALL`; tier C reads
+  by `CALL` from Multicall3, stated in `TIER_LIMITS.C`. A node that refuses a code override in
+  `eth_simulateV1` now steps down the ladder.
+- `TIER_LIMITS` A, B and C state the actor-history, amounts and continuity and read limits.
 
 ## 1.10.0 — lookalike confusables table; simulate reads the allowance; usdValue price impact
 

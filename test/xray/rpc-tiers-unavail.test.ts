@@ -13,7 +13,7 @@ import { classifyProbe, LADDER } from '../../src/xray/tiers.js';
 import { fakeNode, drive, fakeBlk, isProbe, rungOf, TOKEN, type FakeOpts } from './fake.js';
 import type { Rpc } from '../../src/xray/step.js';
 
-const IDS = { X: '0x' + '11'.repeat(20), Y: '0x' + '22'.repeat(20) };
+const IDS = { X: '0x' + '11'.repeat(20), Y: '0x' + '22'.repeat(20), F: '0x' + 'f5'.repeat(20) };
 const BLK = fakeBlk();
 const mk = (o: any = {}) => makeCtx(8453, TOKEN, BLK, { buyIn: 10n ** 15n, N: 100, mode: 'd4', ...o }, IDS);
 const E = (code: number, message = 'x') => ({ jsonrpc: '2.0', id: 1, error: { code, message } });

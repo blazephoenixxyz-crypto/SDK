@@ -51,7 +51,7 @@ test('selectTier walks the ladder only on down; unavailable stops; none left is 
 const H = (k: number) => ({ number: '0x' + (100 + k).toString(16), hash: '0x' + String(k + 1).repeat(64).slice(0, 64), timestamp: '0x' + (1000 + 2 * k).toString(16),
   baseFeePerGas: '0x64', mixHash: '0x' + 'ab'.repeat(32), miner: '0x' + '11'.repeat(20), gasLimit: '0x1c9c380' });
 export const BLK = { number: 100, hash: H(0).hash, timestamp: 1000n, baseFee: 100n, headers: [0, 1, 2, 3, 4, 5].map(H), gasPrice: 50n };
-const IDS = { X: '0x' + '22'.repeat(20), Y: '0x' + '33'.repeat(20) };
+const IDS = { X: '0x' + '22'.repeat(20), Y: '0x' + '33'.repeat(20), F: '0x' + 'f5'.repeat(20) };
 const TOKEN = '0x' + '44'.repeat(20);
 
 test('ctx: fee covers the base fee of the pinned block, later clock from 5 real blocks, no random actors', () => {

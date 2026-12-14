@@ -191,7 +191,25 @@ export function planSteps(ctx: any, known: any, tier: any, alt = false) {
 }
 
 // ---------------------------------------------------------------- requests (every one pinned to ctx.block)
-const GAS: any = { read: 300_000n, bool: 400_000n, call: 3_000_000n, quote: 8_000_000n };
+/**
+ * Tier A reads (balances, supply) go through this forwarder, injected by a code override at a per-run address: the
+ * actor calls it with target (20 bytes) ++ calldata, it STATICCALLs the target with all its gas and returns or reverts
+ * with the target's bytes. A read sent straight to the token is a transaction of the actor in which the token can
+ * write (balanceOf need not be view) and that no wallet ever sends; through a static frame a read writes nothing.
+ * Hand-assembled; STATICCALL is its only call and it never writes (test/xray/static-reads.test.ts walks the opcodes).
+ */
+export const READ_FORWARDER = '0x' + [
+  '6014', '36', '03', // len = calldatasize - 20
+  '80', '6014', '6000', '37', // calldatacopy(0, 20, len)
+  '6000', '6000', '82', '6000', // retSize 0, retOffset 0, argsSize len, argsOffset 0
+  '6000', '35', '6060', '1c', '5a', 'fa', // staticcall(gas, calldata[0:20], 0, len, 0, 0)
+  '3d', '6000', '6000', '3e', // returndatacopy(0, 0, returndatasize)
+  '3d', '90', '6000', '90', '6028', '57', 'fd', // success ? jump : revert(0, returndatasize)
+  '5b', 'f3', // return(0, returndatasize)
+].join('');
+/** The forwarder's code at F: the runtime, then F itself as data after RETURN, so its code hash differs on every run. */
+export const readerCode = (F: string) => READ_FORWARDER + F.slice(2).toLowerCase();
+const GAS: any ={ read: 300_000n, bool: 400_000n, call: 3_000_000n, quote: 8_000_000n };
 export function stepGas(s: any) { return s.id === 'wrap' ? 150_000n : GAS[s.kind]; }
 
 /**
@@ -205,13 +223,15 @@ export function confirmGas(used: bigint | null, first: bigint) { if (used === nu
  * `confirm` (gas used per step id, from the finished run): the confirmation round, planSteps(alt) at measured gas.
  */
 export function prepareA(ctx: any, known: any, id: any = 1, confirm?: Record<string, bigint | null>) {
+  if (!ctx.F) throw new Error('prepareA: the read forwarder F comes from the caller');
   const steps = planSteps(ctx, known, 'A', !!confirm);
   const blocks: any[] = [];
   for (const s of steps) {
     let b = blocks.find((x: any) => x.k === s.blk);
     if (!b) { b = { k: s.blk, calls: [] }; blocks.push(b); }
     const g0 = ctx.gas === 'l1gas' ? l1Gas(ctx.gasLimit, steps.length) : stepGas(s);
-    const c: any = { from: ctx.X, to: s.to, data: s.data, gas: hex(confirm ? confirmGas(confirm[s.id] ?? null, g0) : g0), maxFeePerGas: hex(ctx.fee.maxFee), maxPriorityFeePerGas: hex(ctx.fee.prio) };
+    const rd = s.kind === 'read';
+    const c: any = { from: ctx.X, to: rd ? ctx.F : s.to, data: rd ? s.to.toLowerCase() + s.data.slice(2) : s.data, gas: hex(confirm ? confirmGas(confirm[s.id] ?? null, g0) : g0), maxFeePerGas: hex(ctx.fee.maxFee), maxPriorityFeePerGas: hex(ctx.fee.prio) };
     if (s.value) c.value = hex(s.value);
     b.calls.push(c);
   }
@@ -223,7 +243,7 @@ export function prepareA(ctx: any, known: any, id: any = 1, confirm?: Record<str
     // at N=100); on Nitro the L1 poster gas (L1 cost / base fee) then exceeds any call gas (-38013). The later sell
     // runs at the pinned block's real base fee (deep-xray-tiers 6191343; measured live/nitro-later.mjs, 42161 and 4663).
     if (bo?.number) o.blockOverrides = { ...bo, baseFeePerGas: hex(ctx.block.baseFee) };
-    if (i === 0) o.stateOverrides = { [ctx.X]: { balance: hex(ctx.xBalance) } };
+    if (i === 0) o.stateOverrides = { [ctx.X]: { balance: hex(ctx.xBalance) }, [ctx.F]: { code: readerCode(ctx.F) } };
     return o;
   });
   return { steps, req: { jsonrpc: '2.0', id, method: 'eth_simulateV1', params: [{ blockStateCalls: out, validation: true, traceTransfers: false }, hex(ctx.block.number)] } };
@@ -483,6 +503,7 @@ export const TIER_LIMITS = {
     'buy of a fee-on-transfer token: the Router moves it twice (pool to router, router to buyer), each taxed, but the buy tax is read as one move (D = (1 - t) * net), so it is over-stated (conservative), not measured as two',
     'amounts: the sale and transfer fractions are drawn per run, and every amount is floored to a multiple of GRID (10,000 base units), where a token-side tax reads exactly; a buy that delivers less than one step is not measured, the later sale sells the whole remainder (off the grid), and the anchor-side reading goes through the pair price, so near maxTaxBps it can read 1 bps high (errs toward condemning)',
     'continuity: the actor balance and totalSupply() are read around every move and must not change between moves (an approval, a quote, the blocks before the later sale); a fall of the actor balance is a tax floor, any other change, or supply minted inside a move, is NOT_MEASURED. A balance that grows with time alone (a rebasing or interest-bearing token) therefore reads NOT_MEASURED at the later sale, and a token that misreports totalSupply() is not seen minting',
+    'reads: every balance and totalSupply() read is a STATICCALL by a forwarder injected at a per-run address with a per-run code hash, never a transaction of the actor; a token that tells the forwarder by inspecting its code, or a static frame, can still answer it a different balance (as at tier B, whose injected probe also reads by STATICCALL)',
     'the actor has no history before the run (unless XrayInput.X is given, e.g. the user\'s own address): a tax keyed to an account\'s past approvals, sales, recipients or age is measured only for that history; the free choices of the probe (approval amount and block, call gas) are varied in a confirmation round, and a token that answers them differently is NOT_MEASURED'],
   B: ['tx.origin has code (the injected probe)', 'continuity: the injected probe reads no balance or supply between its moves, so a fee taken on approval or supply minted to the pair is not measured', 'amounts: the fractions are drawn per run but the injected probe sizes them on-chain, off the grid: a tax the token rounds up can read 1 bps high (errs toward condemning)', 'transfer to the pair: the token contract balance is not read, so its tax is not measured',
     'the quote safety buffer is not read: a tax is MEASURED only when it plus the protocol maximum (10 bps) is below maxTaxBps', 'no later sell (one block)', 'block number/time = pinned block B, not B+1',
@@ -490,6 +511,7 @@ export const TIER_LIMITS = {
   C: ['no direct sale to the pair: a Router sale that fails is not retried as a transfer to the pair and pair.swap, so it is CONDEMN with the direct sale not measured, even when only our route fails',
     'amounts: the sale and transfer fractions are drawn per run, and every amount is floored to a multiple of GRID (10,000 base units), where a token-side tax reads exactly; a buy that delivers less than one step is not measured, the later sale sells the whole remainder (off the grid), and the anchor-side reading goes through the pair price, so near maxTaxBps it can read 1 bps high (errs toward condemning)',
     'continuity: the actor balance and totalSupply() are read around every move and must not change between moves; a fall of the actor balance is a tax floor, any other change, or supply minted inside a move, is NOT_MEASURED; a token that misreports totalSupply() is not seen minting',
+    'reads: balances and totalSupply() are read by CALL from Multicall3 (no code override at tier C), so a read is a call the token can write in: a token that marks an account on a read and exempts it later is not measured',
     'tx.origin = the funding address (has code if it is WETH)', 'msg.sender and recipient = Multicall3 (has code)', 'no later sell (one block)', 'no per-step gas (aggregate3Value returns none)', 'block number/time = pinned block B',
     'transfer to the pair: a fee paid to another wallet that donates tokens back into the pair in the same transfer (no swap) offsets the pair balance; no balance read separates it, so that fee is understated',
     'buy of a fee-on-transfer token: the Router moves it twice (pool to router, router to buyer), each taxed, but the buy tax is read as one move (D = (1 - t) * net), so it is over-stated (conservative), not measured as two'],
