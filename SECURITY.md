@@ -9,23 +9,27 @@ reproduce, and your assessment of severity. We aim to acknowledge a report withi
 
 ## Scope
 
-The programme now focuses on the developer surfaces: the public API, the MCP
-server and agent surfaces, the SDK and the Hermes plugin. These four are in scope
-through the close on **12 December 2026, 23:59 UTC**. The campaign page,
-[blazephoenix.xyz/bounty](https://blazephoenix.xyz/bounty), carries the same list.
+**The bug bounty programme closed on 12 December 2026, 23:59 UTC.** Reports
+submitted after the close are not eligible for an award. A report on the public
+API, the MCP server and agent surfaces, the SDK or the Hermes plugin counts if it
+was submitted before the close; eligible reports are assessed, and their awards
+paid, under the published terms. A vulnerability found after the close is still
+welcome: report it privately as described above. It is handled as responsible
+disclosure, outside the award table. The campaign page,
+[blazephoenix.xyz/bounty](https://blazephoenix.xyz/bounty), carries the same
+dates.
 
-| Surface | What is covered | Hunt for | Source |
+The developer surfaces the programme covered:
+
+| Surface | What is covered | Looked for | Source |
 |---|---|---|---|
 | Public API | `/api/quote`, `/api/verify`, `/api/stats`, `/api/tape`, `/api/openapi.json` and the rest of `blazephoenix.xyz/api`. | A response that makes a caller sign a worse trade than the chain would settle; cache poisoning; injection; authorisation bypass. | [Blaze-Phoenix-API](https://github.com/blazephoenixxyz-crypto/Blaze-Phoenix-API) |
 | MCP server and agent surfaces | `blazephoenix.xyz/mcp`, `/.well-known/mcp.json`, `/agents`, `llms.txt`, the machine-readable files, and the local server `@blazephoenix/mcp`. | A tool call or file that steers an AI agent into signing a harmful transaction, leaking data, or trusting forged content. | [blazephoenix-mcp](https://github.com/blazephoenixxyz-crypto/blazephoenix-mcp) |
 | SDK and calldata | `@blazephoenix/sdk`, and the route and calldata the API, MCP server and front end hand to integrators. | Calldata that encodes a different recipient, token, amount or minimum than the caller asked for. | [SDK](https://github.com/blazephoenixxyz-crypto/SDK) |
 | Hermes plugin | The `blazephoenix` plugin for Hermes Agent and its tools `blazephoenix_quote`, `blazephoenix_verify_calldata`, `blazephoenix_usd_value` and `blazephoenix_chains`. | A quote or calldata the plugin accepts although it differs from what your own node returned or from what the user asked for. | [blazephoenix-hermes-plugin](https://github.com/blazephoenixxyz-crypto/blazephoenix-hermes-plugin) |
 
-The DEX, staking and website phase of the programme has concluded. Reports on
-the DEX, staking or website submitted before 1 December 2026, 00:00 UTC remain
-eligible under the published table; reports submitted after that are handled as
-responsible disclosure, outside the table. Safe harbour covers good-faith
-research on all six surfaces through the close.
+The DEX, staking and website phase closed earlier: a report on the DEX, staking
+or website counts if it was submitted before 1 December 2026, 00:00 UTC.
 
 ## Out of scope
 
@@ -64,6 +68,6 @@ research on all six surfaces through the close.
 Awards, the duplicate-report rule, the safe-harbour terms and the recognition policy
 are in
 [Blaze-Phoenix-Dex `SECURITY.md`](https://github.com/blazephoenixxyz-crypto/Blaze-Phoenix-Dex/blob/main/SECURITY.md).
-The reporting window is on the campaign page,
+The programme's dates are on the campaign page,
 [blazephoenix.xyz/bounty](https://blazephoenix.xyz/bounty). If you are unsure
 whether something is in bounds, ask first at the address above.
