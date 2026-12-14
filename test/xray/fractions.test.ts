@@ -4,6 +4,9 @@
 // Mutants, each turns a case red:
 //   F1 ctx.ts fractions(): a constant draw (h = 0n);
 //   F2 tiers.ts onGrid(): return v (no grid);
+//   F2a tiers.ts advance: the sale amount is not floored to the grid;
+//   F2b tiers.ts advance: the transfer amounts are not floored to the grid;
+//   G1 tiers.ts: GRID = 9_999n (a grid on which a whole-bps tax does not read back exactly);
 //   F3 index.ts: makeCtx without `fr` (the fixed defaults).
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -59,7 +62,7 @@ function covering(): string[] {
   return out;
 }
 
-test('[fractions] on every point of the fraction set, a token rounding its tax up reads exactly t on the token side', async () => {
+test('[fractions] on every point of the fraction set, a token rounding its tax up reads exactly t at the token and through the router', async () => {
   const salts = covering();
   // A buy size that is not a round number, so the balances the fractions apply to are not round either.
   const amountIn = 10n ** 15n + 7n;
@@ -69,14 +72,16 @@ test('[fractions] on every point of the fraction set, a token rounding its tax u
       const m = r.instruments.find((x: any) => x.name === 'sim').values;
       assert.equal(m.sellTaxBps, t, `${s} transfer to the pair`);
       assert.equal(m.transferTaxBps, t, `${s} wallet transfer`);
+      assert.equal(m.sellTaxSwapBps, t, `${s} sale through the router`);
       if (v === 'CONDEMN') assert.equal(r.verdict, 'CONDEMN', s);
     }
   }
 });
 
-test('[fractions] a buy that delivers less than one grid step is not MEASURED (nothing to sell)', async () => {
-  const r = await runXray(fakeNode({ taxBps: 0n }).transport, { ...IN, amountIn: 1n, salt: salt(1) });
-  assert.notEqual(r.verdict, 'MEASURED');
+test('[fractions] a buy that delivers less than one grid step is WARN, with no sale run', async () => {
+  const r: any = await runXray(fakeNode({ taxBps: 0n }).transport, { ...IN, amountIn: 1n, salt: salt(1) });
+  assert.equal(r.verdict, 'WARN', r.text);
+  assert.equal(r.instruments.find((x: any) => x.name === 'sim').values.sellOk, null, 'no sale ran');
 });
 
 // The vector of the report: a token that exempts a move of exactly 1/2, 1/10, 1/9 or all of the sender's balance.

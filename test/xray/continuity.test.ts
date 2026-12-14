@@ -10,7 +10,8 @@
 //   K3 measure.ts: a rise of the actor's balance is not flagged;
 //   K4 tiers.ts toResult: the supply's gaps are not walked;
 //   K5 tiers.ts toResult: the supply minted inside a move is not reported;
-//   K6 measure.ts instrumentVerdict: the unexplained flag does not bar MEASURED.
+//   K6 measure.ts instrumentVerdict: the unexplained flag does not bar MEASURED;
+//   K7 tiers.ts CONT.x: the gap rem -> lateA:x (the later approval) is taken for a move.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runXray } from '../../src/xray/index.js';
@@ -59,6 +60,11 @@ test('[continuity] a rise of the approver balance outside a move (paid in by ano
     const { r } = await run({ onApprove: (b, n) => (n > 0 ? {} : { actor: b / 100n, other: -(b / 100n) }) }, probe);
     assert.equal(r.rung, rung); assert.equal(r.verdict, 'WARN', `${rung} ${r.text}`);
   }
+});
+
+test('[continuity] the same rise on the second approval (before the later sale) is NOT_MEASURED at A', async () => {
+  const { r } = await run({ onApprove: (b, n) => (n === 1 ? { actor: b / 100n, other: -(b / 100n) } : {}) }, {});
+  assert.equal(r.rung, 'A:d4'); assert.equal(r.verdict, 'WARN', r.text);
 });
 
 test('[continuity 6220] supply minted outside a move (on approve, to another wallet) is NOT_MEASURED', async () => {

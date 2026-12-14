@@ -9,7 +9,9 @@
 //   S2 tiers.ts READ_FORWARDER: CALL (0xf1) in place of STATICCALL (0xfa);
 //   S3 index.ts: the forwarder address does not depend on the salt;
 //   S4 tiers.ts readerCode: no per-run tail (one code hash for every run).
-//   S5 tiers.ts prepareA: no code override for the forwarder.
+//   S5 tiers.ts prepareA: no code override for the forwarder;
+//   S8 scan.ts report: the tier's limits are not attached to the report (limits: []).
+// The forwarder's bytes are executed in test/xray/forwarder-exec.test.ts (mutants S2, S4, S6, S7).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { keccak256 } from 'viem';
@@ -98,6 +100,13 @@ test('[static-reads M6] the forwarder is drawn per run: two runs of one public i
 test('[static-reads M6] tier C reads by CALL from Multicall3 (no override there): the limit is declared, not hidden', async () => {
   const r: any = await runXray(fakeNode({ taxBps: 5000n, gate: markOnRead, probe: { 'A:d4': down, 'A:d2': down, B: refused } }).transport, IN);
   assert.equal(r.rung, 'C');
-  assert.ok(tiers.TIER_LIMITS.C.some((l: string) => /reads? .*by CALL/i.test(l)), 'TIER_LIMITS.C names the read by CALL');
+  // Tier C cannot see this vector (the token marks the reader and exempts it): the verdict is MEASURED, and the limit
+  // that says so travels with it, in the report's fields and in its text.
+  assert.equal(r.verdict, 'MEASURED', r.text);
+  assert.deepEqual(r.limits, tiers.TIER_LIMITS.C);
+  const byCall = tiers.TIER_LIMITS.C.filter((l: string) => /reads? .*by CALL/i.test(l));
+  assert.equal(byCall.length, 1, 'TIER_LIMITS.C names the read by CALL once');
+  assert.ok(r.limits.includes(byCall[0]), 'the report carries the read by CALL limit');
+  assert.ok(String(r.text).includes(byCall[0]), 'the text carries the read by CALL limit');
   assert.ok(!tiers.TIER_LIMITS.A.some((l: string) => /reads? .*by CALL/i.test(l)));
 });
