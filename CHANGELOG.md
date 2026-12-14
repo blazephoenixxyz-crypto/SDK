@@ -19,8 +19,8 @@
   Between moves neither may change: a fall of the actor's balance (a fee on approval) is a tax floor
   and condemns at `maxTaxBps`; a rise, a supply change, or a value not read is `NOT_MEASURED`.
   Supply minted inside a move (a fee hidden by a mint to the pair) makes that move's reading not
-  identifiable. The supply reads add up to 8 reads to a run: the tier C `eth_call` asks for up to
-  2,400,000 more gas.
+  identifiable. The supply reads add up to 8 reads at tier C (10 at tier A): the tier C `eth_call` asks
+  for up to 2,400,000 more gas.
 - `TIER_LIMITS` A, B and C state the actor-history, amounts and continuity limits.
 
 ## 1.10.0 — lookalike confusables table; simulate reads the allowance; usdValue price impact
