@@ -80,8 +80,32 @@ export type FakeOpts = {
    *  Every swap then syncs the reserves to the balances (uniswap-v2 _update). Not combined with swapback;
    *  the tier B probe answer stays proportional. */
   curve?: { rt?: bigint; rw?: bigint; safetyBps?: bigint };
+  /** A token that discriminates: `taxBps` applies to a call only when gate(call) is true, else the call is untaxed. The
+   *  call carries what a token can observe: sender, function, args, call gas, fee fields, simulated block index and the
+   *  sender's own history in this request (approvals, token reads, recipients, sales). */
+  gate?: (c: GateCall) => boolean;
 };
-function exec(st: any, o: FakeOpts, weth: string, actor: string, to: string, data: string, value: bigint) {
+export type GateCall = { from: string; fn: string; args: any[]; gas: bigint | null; maxFee: bigint | null; prio: bigint | null; gasPrice: bigint | null;
+  blk: number; baseFee: bigint; h: { approves: { spender: string; amount: bigint; blk: number }[]; reads: number[]; recipients: string[]; sells: number } };
+export type CallMeta = { gas: bigint | null; maxFee: bigint | null; prio: bigint | null; gasPrice: bigint | null; blk: number; baseFee: bigint };
+const NOMETA: CallMeta = { gas: null, maxFee: null, prio: null, gasPrice: null, blk: 0, baseFee: 0n };
+function exec(st: any, o0: FakeOpts, weth: string, actor: string, to: string, data: string, value: bigint, meta: CallMeta = NOMETA) {
+  let o = o0;
+  if (o0.gate && lc(to) !== lc(weth)) {
+    let f0: any = null;
+    try { f0 = decodeFunctionData({ abi: [...ERC20_ABI, ...QUOTER_ABI, ...ROUTER_ABI] as any, data: data as `0x${string}` }); } catch { /* not decodable */ }
+    const hs = (st.__hist ??= {});
+    const h = (hs[lc(actor)] ??= { approves: [], reads: [], recipients: [], sells: 0 });
+    if (f0) {
+      const fn = f0.functionName;
+      if (!o0.gate({ from: actor, fn, args: [...f0.args ?? []], ...meta, h: structuredClone(h) })) o = { ...o0, taxBps: 0n };
+      // The token records what it can see: approvals of TOKEN, reads of TOKEN as a transaction, recipients, sales.
+      if (lc(to) === lc(TOKEN) && fn === 'approve') h.approves.push({ spender: lc(f0.args[0]), amount: f0.args[1], blk: meta.blk });
+      if (lc(to) === lc(TOKEN) && fn === 'balanceOf') h.reads.push(meta.blk);
+      if (lc(to) === lc(TOKEN) && fn === 'transfer' && !h.recipients.includes(lc(f0.args[0]))) h.recipients.push(lc(f0.args[0]));
+      if (fn === 'swapExactIn' && lc(f0.args[0].hops[0].tokenIn) === lc(TOKEN)) h.sells++;
+    }
+  }
   const sb = o.swapback, H = sb ? (sb.holder ?? TOKEN) : '', cv = o.curve;
   const pool0 = (t: string) => (cv ? (lc(t) === lc(TOKEN) ? cv.rt ?? CURVE_RT : cv.rw ?? CURVE_RW) : RESERVE);
   const bal = (t: string, a: string): bigint => st[lc(t)]?.[lc(a)] ?? (lc(a) === lc(POOL) ? pool0(t) : sb && lc(t) === lc(TOKEN) && lc(a) === lc(H) ? sb.start : 0n);
@@ -187,17 +211,23 @@ export function fakeNode(o: FakeOpts = {}) {
       if (o.nitroLater && bsc.some((b: any) => b.blockOverrides?.number && b.calls.length && !b.blockOverrides.baseFeePerGas)) return E(-38013, 'err: intrinsic gas too low (supplied gas 30000000)');
       if (o.l1gasErr && bsc.some((b: any) => b.calls.some((c: any) => BigInt(c.gas) < 500000n))) return E(-38013, 'err: intrinsic gas too low (supplied gas 400000)');
       const st = {};
+      const bf = BigInt(header(LATEST - 10).baseFeePerGas);
       return R(bsc.map((b: any, i: number) => ({ number: hex(1 + i), timestamp: b.blockOverrides?.time ?? '0x1', calls: b.calls.map((c: any) => {
-        const r = exec(st, o, weth, c.from, c.to, c.data, c.value ? BigInt(c.value) : 0n);
-        return r.ok ? { status: '0x1', returnData: r.ret, gasUsed: '0x5208', logs: [] }
-          : { status: '0x0', returnData: '0x', gasUsed: '0x5208', logs: [], error: { code: 3, message: 'execution reverted', data: r.ret } }; }) })));
+        const meta: CallMeta = { gas: c.gas ? BigInt(c.gas) : null, maxFee: c.maxFeePerGas ? BigInt(c.maxFeePerGas) : null, prio: c.maxPriorityFeePerGas ? BigInt(c.maxPriorityFeePerGas) : null,
+          gasPrice: c.maxFeePerGas ? (BigInt(c.maxFeePerGas) < bf + BigInt(c.maxPriorityFeePerGas ?? 0) ? BigInt(c.maxFeePerGas) : bf + BigInt(c.maxPriorityFeePerGas ?? 0)) : null,
+          blk: b.blockOverrides?.number ? parseInt(b.blockOverrides.number, 16) - (LATEST - 10) : i + 1, baseFee: bf };
+        const r = exec(st, o, weth, c.from, c.to, c.data, c.value ? BigInt(c.value) : 0n, meta);
+        // Nitro (l1gasErr) counts the L1 poster gas in gasUsed, so a call's measured gas is above the 500,000 floor.
+        const gu = o.l1gasErr ? '0x7a120' : '0x5208';
+        return r.ok ? { status: '0x1', returnData: r.ret, gasUsed: gu, logs: [] }
+          : { status: '0x0', returnData: '0x', gasUsed: gu, logs: [], error: { code: 3, message: 'execution reverted', data: r.ret } }; }) })));
     }
     if (req.method === 'eth_call') {
       const p = req.params[0];
       if (lc(p.to) === lc(MC3)) {
         const [calls]: any = decodeFunctionData({ abi: MC3_ABI as any, data: p.data }).args;
         const st = {};
-        return R(encodeFunctionResult({ abi: MC3_ABI as any, functionName: 'aggregate3Value', result: calls.map((c: any) => { const r = exec(st, o, weth, MC3, c.target, c.callData, c.value); return { success: r.ok, returnData: r.ret }; }) } as any));
+        return R(encodeFunctionResult({ abi: MC3_ABI as any, functionName: 'aggregate3Value', result: calls.map((c: any) => { const r = exec(st, o, weth, MC3, c.target, c.callData, c.value, { ...NOMETA, gas: p.gas ? BigInt(p.gas) : null, gasPrice: p.gasPrice ? BigInt(p.gasPrice) : null, blk: 1 }); return { success: r.ok, returnData: r.ret }; }) } as any));
       }
       if (isProbe(req)) return R('0x');
       const out = zero((PROBE.abi as any).find((x: any) => x.name === 'probe').outputs[0]);

@@ -56,7 +56,7 @@ const TOKEN = '0x' + '44'.repeat(20);
 
 test('ctx: fee covers the base fee of the pinned block, later clock from 5 real blocks, no random actors', () => {
   const f = feeFor(BLK);
-  assert.ok(f.gasPrice >= f.maxFee && f.maxFee >= 2n * 100n);
+  assert.ok(f.gasPrice > 100n && f.gasPrice < f.maxFee && f.maxFee >= 2n * 100n);
   assert.equal(laterClock(BLK.headers, 100).laterTime, 1008n + 200n);
   assert.throws(() => makeCtx(8453, TOKEN, BLK, { buyIn: 10n ** 15n, N: 100, mode: 'd4' }, undefined as any), /X and Y come from the caller/);
 });

@@ -64,11 +64,14 @@ test('[MT12] l1gas mode: every A call gets min(GAS_B, gasLimit / steps)', () => 
   for (const c of q.params[0].blockStateCalls.flatMap((b: any) => b.calls)) assert.equal(c.gas, hex(GAS_B));
 });
 // ---- ctx (deep-xray-tiers test/ctx.test.mjs)
-test('[MT7] feeFor: maxFee = 2*max(bf_B, bf_B+1) + prio; gasPrice = max(eth_gasPrice, maxFee)', () => {
+// The legacy price was max(eth_gasPrice, maxFee), twice the base fee: a price no user pays, readable as tx.gasprice
+// by a token that exempts the probe at tiers B and C. Red on 6e9ee83. Mutant: gasPrice = max(eth_gasPrice, maxFee).
+test('[MT7] feeFor: maxFee = 2*max(bf_B, bf_B+1) + prio; gasPrice = max(eth_gasPrice, max(bf_B, bf_B+1) + prio)', () => {
   const blk = { baseFee: 20_104_000n, gasPrice: 6_000_000n, headers: [{ baseFeePerGas: hex(20_104_000) }, { baseFeePerGas: hex(20_108_000) }] };
-  assert.deepEqual(feeFor(blk), { prio: 1n, maxFee: 40_216_001n, gasPrice: 40_216_001n }); // eth_gasPrice below the base fee
+  assert.deepEqual(feeFor(blk), { prio: 1n, maxFee: 40_216_001n, gasPrice: 20_108_001n }); // eth_gasPrice below the base fee
   const hi = feeFor({ ...blk, gasPrice: 10n ** 11n });
-  assert.ok(hi.gasPrice >= 10n ** 11n); assert.equal(hi.gasPrice, hi.maxFee); assert.equal(hi.prio, 10n ** 11n - 20_104_000n);
+  assert.equal(hi.prio, 10n ** 11n - 20_104_000n); assert.equal(hi.gasPrice, 20_108_000n + hi.prio); assert.ok(hi.gasPrice < hi.maxFee);
+  assert.equal(feeFor({ ...blk, headers: [blk.headers[0]], gasPrice: 10n ** 11n }).gasPrice, 10n ** 11n); // eth_gasPrice = bf + prio
   assert.equal(feeFor({ ...blk, gasPrice: 20_104_000n }).prio, 1n); // gasPrice == baseFee -> prio floor 1 wei
 });
 test('[MT9] laterClock: span over 5 real blocks, advance ceil(N*span/5), floor 1 s', () => {

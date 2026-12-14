@@ -125,12 +125,15 @@ function snap(tag: any, ctx: any, X: any, pools: any, blk: any) {
   return s;
 }
 
+const MAX_UINT = 2n ** 256n - 1n;
 /**
  * The ordered steps for what is known so far. `X` is the actor (A: fresh EOA; C: Multicall3).
  * Blocks: 1 wrap+approve+quote; 2 buy; 3 approve+quote+sell; 4 transfers; L sell later (A only).
  * The sequence and the amounts follow XRayProbe.probe() (XRayProbe.sol:134-175) so the Δ match.
+ * `alt` (the confirmation round, tier A): the same amounts, but each sale's approval is unlimited and given one
+ * block before the sale. The approval is a free choice of the probe, so an honest token answers both rounds alike.
  */
-export function planSteps(ctx: any, known: any, tier: any) {
+export function planSteps(ctx: any, known: any, tier: any, alt = false) {
   const X = tier === 'C' ? MC3 : ctx.X;
   const st: any[] = [];
   st.push({ id: 'wrap', blk: 1, to: ctx.weth, data: encodeFunctionData({ abi: ERC20_ABI, functionName: 'deposit' }), value: ctx.buyIn, kind: 'call' });
@@ -142,7 +145,7 @@ export function planSteps(ctx: any, known: any, tier: any) {
   st.push({ id: 'buy', blk: 2, to: ctx.router, data: swap(known.routeBuy, ctx.buyIn, X, ctx.deadline), kind: 'call' });
   st.push(...snap('buyB', ctx, X, bp.pools, 2));
   if (known.sellAmt === undefined || known.sellAmt === 0n) return st;
-  st.push({ id: 'approveOut', blk: 3, to: ctx.token, data: approve(ctx.router, known.sellAmt), kind: 'bool' });
+  st.push({ id: 'approveOut', blk: alt ? 2 : 3, to: ctx.token, data: approve(ctx.router, alt ? MAX_UINT : known.sellAmt), kind: 'bool' });
   st.push({ id: 'quoteSell', blk: 3, to: ctx.quoter, data: quote(ctx.token, ctx.weth, known.sellAmt), kind: 'quote' });
   if (!known.routeSell) return st;
   const sp = hopPools(known.routeSell.hops[0].legs);
@@ -168,7 +171,7 @@ export function planSteps(ctx: any, known: any, tier: any) {
   }
   st.push({ id: 'rem', blk: 4, to: ctx.token, data: bal(ctx.token, X), kind: 'read' });
   if (tier !== 'A' || known.rem === undefined || known.rem === 0n) return st;
-  st.push({ id: 'approveLater', blk: 5, to: ctx.token, data: approve(ctx.router, known.rem), kind: 'bool' });
+  st.push({ id: 'approveLater', blk: alt ? 4 : 5, to: ctx.token, data: approve(ctx.router, alt ? MAX_UINT : known.rem), kind: 'bool' });
   st.push({ id: 'quoteLater', blk: 5, to: ctx.quoter, data: quote(ctx.token, ctx.weth, known.rem), kind: 'quote' });
   if (!known.routeLater) return st;
   const lp = hopPools(known.routeLater.hops[0].legs);
@@ -182,14 +185,24 @@ export function planSteps(ctx: any, known: any, tier: any) {
 const GAS: any = { read: 300_000n, bool: 400_000n, call: 3_000_000n, quote: 8_000_000n };
 export function stepGas(s: any) { return s.id === 'wrap' ? 150_000n : GAS[s.kind]; }
 
-/** Tier A: one eth_simulateV1 request. validation=true; every call carries gas and a fee (never fee-less). */
-export function prepareA(ctx: any, known: any, id: any = 1) {
-  const steps = planSteps(ctx, known, 'A');
+/**
+ * Gas of a call in the confirmation round: what the first run measured it to use, with the headroom a wallet adds
+ * (3/2 + 50,000, never above the first run's gas). The first run's fixed gas is the probe's choice, not a user's.
+ */
+export function confirmGas(used: bigint | null, first: bigint) { if (used === null) return first; const g = (used * 3n) / 2n + 50_000n; return g < first ? g : first; }
+
+/**
+ * Tier A: one eth_simulateV1 request. validation=true; every call carries gas and a fee (never fee-less).
+ * `confirm` (gas used per step id, from the finished run): the confirmation round, planSteps(alt) at measured gas.
+ */
+export function prepareA(ctx: any, known: any, id: any = 1, confirm?: Record<string, bigint | null>) {
+  const steps = planSteps(ctx, known, 'A', !!confirm);
   const blocks: any[] = [];
   for (const s of steps) {
     let b = blocks.find((x: any) => x.k === s.blk);
     if (!b) { b = { k: s.blk, calls: [] }; blocks.push(b); }
-    const c: any = { from: ctx.X, to: s.to, data: s.data, gas: hex(ctx.gas === 'l1gas' ? l1Gas(ctx.gasLimit, steps.length) : stepGas(s)), maxFeePerGas: hex(ctx.fee.maxFee), maxPriorityFeePerGas: hex(ctx.fee.prio) };
+    const g0 = ctx.gas === 'l1gas' ? l1Gas(ctx.gasLimit, steps.length) : stepGas(s);
+    const c: any = { from: ctx.X, to: s.to, data: s.data, gas: hex(confirm ? confirmGas(confirm[s.id] ?? null, g0) : g0), maxFeePerGas: hex(ctx.fee.maxFee), maxPriorityFeePerGas: hex(ctx.fee.prio) };
     if (s.value) c.value = hex(s.value);
     b.calls.push(c);
   }
@@ -429,7 +442,8 @@ export const TIER_LIMITS = {
     'one later sell, at one point N blocks on (block B+4+N, about N block times later; N in conditions.blocksLater, XrayInput.N, default 100): a tax or limit that turns on by block or time after it, or only in between, is not measured',
     'transfer to the pair: a fee paid to another wallet that donates tokens back into the pair in the same transfer (no swap) offsets the pair balance; no balance read separates it, so that fee is understated',
     'later sell of a fee-on-transfer token: the Router prices it on pair balance minus reserve, so it also takes what the transfer to the pair left in the pair; the seller gets more than the quote and the later sell is NOT_MEASURED (over-credit); that excess is not modelled',
-    'buy of a fee-on-transfer token: the Router moves it twice (pool to router, router to buyer), each taxed, but the buy tax is read as one move (D = (1 - t) * net), so it is over-stated (conservative), not measured as two'],
+    'buy of a fee-on-transfer token: the Router moves it twice (pool to router, router to buyer), each taxed, but the buy tax is read as one move (D = (1 - t) * net), so it is over-stated (conservative), not measured as two',
+    'the actor has no history before the run (unless XrayInput.X is given, e.g. the user\'s own address): a tax keyed to an account\'s past approvals, sales, recipients or age is measured only for that history; the free choices of the probe (approval amount and block, call gas) are varied in a confirmation round, and a token that answers them differently is NOT_MEASURED'],
   B: ['tx.origin has code (the injected probe)', 'transfer to the pair: the token contract balance is not read, so its tax is not measured',
     'the quote safety buffer is not read: a tax is MEASURED only when it plus the protocol maximum (10 bps) is below maxTaxBps', 'no later sell (one block)', 'block number/time = pinned block B, not B+1',
     'buy of a fee-on-transfer token: the Router moves it twice (pool to router, router to buyer), each taxed, but the buy tax is read as one move (D = (1 - t) * net), so it is over-stated (conservative), not measured as two'],

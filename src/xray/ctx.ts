@@ -1,5 +1,6 @@
 // Port of deep-xray-tiers@1998a4d core/ctx.mjs (feeFor, laterClock) and live/run.mjs (DEP, pinBlock, makeCtx).
-// Pure: pinBlock is a generator of exact JSON-RPC batches; makeCtx takes the actors X, Y from the caller (no randomness).
+// Pure: pinBlock is a generator of exact JSON-RPC batches; makeCtx takes the actors X, Y from the caller (no randomness:
+// the default actors come from the salt xrayStart draws once).
 import { getAddress, keccak256 } from 'viem';
 import type { Rpc } from './step.js';
 import { MC3 } from './abi.js';
@@ -13,8 +14,11 @@ export function feeFor(blk: any) {
   const bf0 = B(blk.baseFee);
   const bf1 = B(blk.headers[1]?.baseFeePerGas ?? bf0);
   const prio = blk.gasPrice > bf0 ? blk.gasPrice - bf0 : 1n;
-  const maxFee = 2n * (bf1 > bf0 ? bf1 : bf0) + prio;
-  const gasPrice = blk.gasPrice > maxFee ? blk.gasPrice : maxFee;
+  const bf = bf1 > bf0 ? bf1 : bf0;
+  const maxFee = 2n * bf + prio;
+  // A legacy price (tiers B, C) is what a user pays, base fee + tip, never the 2x cap: a token reading tx.gasprice
+  // must not tell the probe from a user by the price alone.
+  const gasPrice = blk.gasPrice > bf + prio ? blk.gasPrice : bf + prio;
   return { prio, maxFee, gasPrice };
 }
 

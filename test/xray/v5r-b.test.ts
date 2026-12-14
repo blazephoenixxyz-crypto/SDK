@@ -6,6 +6,7 @@ import { xrayStart, xrayStep, runXray, XrayError, type Rpc } from '../../src/xra
 import { fakeNode, header, TOKEN, LATEST } from './fake.js';
 
 const IN = { chainId: 8453, token: TOKEN, amountIn: 10n ** 15n, maxTaxBps: 500 };
+const IN_ = IN;
 const PIN = LATEST - 10; // Base: back = 10
 const hex = (n: number) => '0x' + n.toString(16);
 const isRepin = (r: Rpc, seenSim: boolean) => seenSim && r.method === 'eth_getBlockByNumber' && r.params[0] === hex(PIN);
@@ -113,6 +114,8 @@ test('a circular transportError on the tier B token call is NOT_MEASURED (provid
 
 // ---- step.ts:34: an explicitly undefined optional is the omitted one (same inputHash, same actors); maxTaxBps stays required.
 test('explicit undefined N, X, Y give the same state and actors as omitted ones; maxTaxBps undefined is still bad_input', async () => {
+  // A fixed salt replays a run (xrayStart draws one when absent: the actors are then not derivable from the input).
+  const IN = { ...IN_, salt: '0x' + '5a'.repeat(32) };
   const base = xrayStart(IN);
   for (const extra of [{ N: undefined }, { X: undefined }, { Y: undefined }, { N: undefined, X: undefined, Y: undefined }]) {
     const s = xrayStart({ ...IN, ...extra });
