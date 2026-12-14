@@ -9,7 +9,8 @@
 //   S2 tiers.ts READ_FORWARDER: CALL (0xf1) in place of STATICCALL (0xfa);
 //   S4 tiers.ts readerCode: no per-run tail (the last 20 bytes run, or two runs share one code);
 //   S6 tiers.ts READ_FORWARDER: shift 0x58 in place of 0x60 (the target address is read one byte off);
-//   S7 tiers.ts READ_FORWARDER: jump to 0x27 in place of the JUMPDEST at 0x28 (every successful read halts).
+//   S7 tiers.ts READ_FORWARDER: jump to 0x27 in place of the JUMPDEST at 0x28 (every successful read halts);
+//   G0 tiers.ts READ_FORWARDER: RETURNDATASIZE (0x3d) in place of GAS (0x5a) before STATICCALL (the read gets 0 gas).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { keccak256, toHex } from 'viem';
@@ -20,7 +21,9 @@ import { fakeNode, TOKEN } from './fake.js';
 const W256 = 1n << 256n, A160 = (1n << 160n) - 1n;
 type Out = { ok: boolean; ret: Uint8Array };
 type Stub = (data: Uint8Array, isStatic: boolean, sto: Map<bigint, bigint>) => Out;
-type Call = { to: bigint; data: string; isStatic: boolean };
+type Call = { to: bigint; data: string; isStatic: boolean; gas: bigint };
+/** What GAS pushes (the gas left in the frame); the forwarder must hand all of it to the target. */
+const GAS_LEFT = 1_000_000n;
 const HALT: Out = { ok: false, ret: new Uint8Array() };
 const bytes = (h: string) => Uint8Array.from(Buffer.from(h.replace(/^0x/, ''), 'hex'));
 const hx = (b: Uint8Array) => '0x' + Buffer.from(b).toString('hex');
@@ -42,12 +45,13 @@ function exec(code: Uint8Array, calldata: Uint8Array, stubs: Map<bigint, Stub>, 
   const write = (off: number, b: Uint8Array) => { if (b.length === 0) return; grow(off + b.length); mem.set(b, off); };
   const pad = (src: Uint8Array, off: bigint, n: number) => { const o = new Uint8Array(n); for (let i = 0; i < n; i++) { const j = off + BigInt(i); if (j < BigInt(src.length)) o[i] = src[Number(j)]; } return o; };
   const call = (isStatic: boolean) => {
-    pop(); const to = pop() & A160; if (!isStatic) pop();
+    const gas = pop(), to = pop() & A160; if (!isStatic) pop();
     const aOff = num(pop()), aSize = num(pop()), rOff = num(pop()), rSize = num(pop());
     const data = read(aOff, aSize);
-    calls.push({ to, data: hx(data), isStatic });
+    calls.push({ to, data: hx(data), isStatic, gas });
     const stub = stubs.get(to);
-    const r = stub ? stub(data, isStatic, sto) : { ok: true, ret: new Uint8Array() };
+    // A target with code and no gas runs out of gas on its first opcode.
+    const r = stub ? (gas === 0n ? HALT : stub(data, isStatic, sto)) : { ok: true, ret: new Uint8Array() };
     write(rOff, r.ret.slice(0, rSize));
     rd = r.ret;
     st.push(r.ok ? 1n : 0n);
@@ -69,7 +73,7 @@ function exec(code: Uint8Array, calldata: Uint8Array, stubs: Map<bigint, Stub>, 
         case 0x3d: st.push(BigInt(rd.length)); break;
         case 0x3e: { const d = num(pop()), o = num(pop()), n = num(pop()); if (o + n > rd.length) throw HALT; write(d, rd.slice(o, o + n)); break; }
         case 0x57: { const d = pop(), c = pop(); if (c !== 0n) { if (d >= BigInt(code.length) || !dests.has(Number(d))) throw HALT; pc = Number(d) - 1; } break; }
-        case 0x5a: st.push(1_000_000n); break;
+        case 0x5a: st.push(GAS_LEFT); break;
         case 0x5b: break;
         case 0xf1: call(false); break;
         case 0xfa: call(true); break;
@@ -107,11 +111,12 @@ const via = (to: bigint, payload: Uint8Array, F = F1) => {
   const sto = new Map<bigint, bigint>();
   return { sto, ...exec(code(F), bytes(addr(to).slice(2) + hx(payload).slice(2)), stubs, sto) };
 };
-/** One call, to the target, in a static frame, with the payload exactly. */
+/** One call, to the target, in a static frame, with all the gas GAS pushed and the payload exactly. */
 const reached = (r: { calls: Call[] }, to: bigint, payload: Uint8Array, what: string) => {
   assert.equal(r.calls.length, 1, `${what}: one call`);
   assert.equal(r.calls[0].to, to, `${what}: the call reaches the target`);
   assert.equal(r.calls[0].isStatic, true, `${what}: the call is a STATICCALL`);
+  assert.equal(r.calls[0].gas, GAS_LEFT, `${what}: the call carries the gas GAS pushed`);
   assert.equal(r.calls[0].data, hx(payload), `${what}: the target receives the payload exactly`);
 };
 const balanceOf = bytes('0x70a08231' + '11'.repeat(20).padStart(64, '0'));
