@@ -64,11 +64,12 @@ test('[vector] a Cherokee impostor of the ticker is listed and flagged; the Unic
 
 // Mutant (scripts/gen-confusables.mjs): keep NFKC-unstable code points -> the shape check names them.
 // Mutant: lookalike's confusable reason reads HAND instead of CONFUSABLE -> the sweep lists every generated row.
-test('[unit] the generated Unicode rows: one code point above ASCII to one ASCII letter or digit, each one flagged', () => {
+test('[unit] the generated Unicode rows: one code point above ASCII to ASCII letters or digits, each one flagged', () => {
   const keys = Object.keys(UTS39_ASCII);
   assert.ok(keys.length > 500, `rows: ${keys.length}`);
-  const bad = keys.filter((k) => [...k].length !== 1 || k.codePointAt(0)! <= 0x7f || k.normalize('NFKC') !== k || !/^[A-Za-z0-9]$/.test(UTS39_ASCII[k]!));
+  const bad = keys.filter((k) => [...k].length !== 1 || k.codePointAt(0)! <= 0x7f || k.normalize('NFKC') !== k || !/^[A-Za-z0-9]+$/.test(UTS39_ASCII[k]!));
   assert.deepEqual(bad, []);
+  assert.equal(UTS39_ASCII['\u00E6'], 'ae', 'a ligature row reads as its two letters');
   const unflagged = keys.filter((k) => !lookalike(k).reasons.some((x) => x.startsWith('confusable letters')));
   assert.deepEqual(unflagged, []);
 });

@@ -23,7 +23,7 @@ export function tokenText(s: unknown, max = 64): string {
   return t.length > max ? `${t.slice(0, max).replace(/\p{Cs}$/u, '')}…` : t;
 }
 
-/** Cyrillic, Greek and Armenian forms used to copy tickers, written by hand: each maps to the letter
+/** Cyrillic, Greek, Armenian and Latin small-capital forms used to copy tickers, written by hand: each maps to the letter
  *  it copies (a Cyrillic I to 'I'), where the Unicode table may give another prototype. These rows win. */
 const HAND: Readonly<Record<string, string>> = {
   // Cyrillic
@@ -37,6 +37,11 @@ const HAND: Readonly<Record<string, string>> = {
   '\u03C5': 'u', '\u03C7': 'x', '\u03B1': 'a',
   // Armenian
   '\u0585': 'o', '\u057D': 'u', '\u0581': 'g', '\u0570': 'h', '\u0578': 'n', '\u054F': 'S', '\u0555': 'O',
+  // Latin small capitals (Unicode names LATIN LETTER SMALL CAPITAL A..Z; there is no X): each reads as its capital,
+  // and the Unicode table has a row for only some of them.
+  '\u1D00': 'A', '\u0299': 'B', '\u1D04': 'C', '\u1D05': 'D', '\u1D07': 'E', '\uA730': 'F', '\u0262': 'G', '\u029C': 'H', '\u026A': 'I', '\u1D0A': 'J',
+  '\u1D0B': 'K', '\u029F': 'L', '\u1D0D': 'M', '\u0274': 'N', '\u1D0F': 'O', '\u1D18': 'P', '\uA7AF': 'Q', '\u0280': 'R', '\uA731': 'S', '\u1D1B': 'T',
+  '\u1D1C': 'U', '\u1D20': 'V', '\u1D21': 'W', '\u028F': 'Y', '\u1D22': 'Z',
 };
 
 /** Case pairs drawn as one letter at two sizes: a Cherokee small letter (U+AB70-ABBF, U+13F8-13FD) is its capital
@@ -54,8 +59,8 @@ const CASE_ROWS: Readonly<Record<string, string>> = (() => {
   return rows;
 })();
 
-/** Letters above ASCII that render like an ASCII letter or digit: every one-to-one row of the Unicode
- *  confusables table (src/confusables.ts, generated), the case rows (Cherokee, Georgian), then the hand rows over them. */
+/** Letters above ASCII that render like ASCII letters or digits: every row of the Unicode confusables table from one
+ *  code point to ASCII (a ligature reads as two letters) (src/confusables.ts, generated), the case rows (Cherokee, Georgian), then the hand rows over them. */
 export const CONFUSABLE: Readonly<Record<string, string>> = { ...UTS39_ASCII, ...CASE_ROWS, ...HAND };
 
 /** The rules a stored skeleton key was made with: FNV-1a (32 bits, hex) of the CONFUSABLE rows sorted by code point.
@@ -109,5 +114,11 @@ export function lookalike(s: unknown): LookalikeReport {
   const fold = [...vis].filter((ch) => ch.codePointAt(0)! > 0x7f && CONFUSABLE[ch] === undefined && ch.normalize('NFKC') === ch
     && /^[A-Z0-9]+$/.test(ch.toUpperCase()));
   if (fold.length > 0) reasons.push(`case folding: ${fold.map((c) => `U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}`).join(' ')} reads as ASCII ${fold.map((c) => c.toUpperCase()).join('')}`);
+  // Any other Latin letter above ASCII that is not an ASCII letter with accents (IPA letters, letters with a stroke or a
+  // hook, turned letters): no table lists every one a reader takes for an ASCII letter, so each is named. Common in
+  // some languages' names (U+00F8, U+0142): a warning, not a verdict.
+  const other = [...vis].filter((ch) => ch.codePointAt(0)! > 0x7f && /\p{Script=Latin}/u.test(ch) && /\p{L}/u.test(ch) && CONFUSABLE[ch] === undefined
+    && ch.normalize('NFKC') === ch && !/^[A-Z0-9]+$/.test(ch.toUpperCase()) && !/^[A-Za-z]+$/.test(ch.normalize('NFD').replace(/\p{M}/gu, '')));
+  if (other.length > 0) reasons.push(`Latin letters outside ASCII: ${other.map((c) => `U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}`).join(' ')} are not an ASCII letter with accents`);
   return { suspicious: reasons.length > 0, reasons, scripts, skeleton: skeleton(raw) };
 }

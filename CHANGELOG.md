@@ -29,6 +29,14 @@
   `eth_simulateV1` now steps down the ladder.
 - `TIER_LIMITS` A, B and C state the actor-history, amounts and continuity and read limits.
 
+### text: lookalike tickers in other Latin letters
+
+- `skeleton` reads Latin small capitals as their capital and ligatures as their letters (the
+  Unicode confusables rows with a sequence target, now generated: 664 rows from 594).
+- `lookalike` names any other Latin letter above ASCII that is not an ASCII letter with accents
+  (IPA letters, letters with a stroke or a hook): "Latin letters outside ASCII". It is a warning, not
+  a verdict, and also names such letters in ordinary names (U+00F8, U+0142).
+
 ## 1.10.0 — lookalike confusables table; simulate reads the allowance; usdValue price impact
 
 ### simulate reads the allowance; the 0.1% floor names what it leaves out
