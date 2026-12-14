@@ -1,6 +1,7 @@
 // @blazephoenix/sdk/xray: the own honeypot instrument, sans-IO (DEEP §3.0). xrayStart/xrayStep are pure;
 // runXray is the only function with I/O and only through the injected transport.
 import { getAddress, keccak256, toHex } from 'viem';
+import { generatePrivateKey } from 'viem/accounts';
 import { startProgram, stepProgram, inputHash, XrayError, type Io, type Rpc, type State, type Step } from './step.js';
 import { pinBlock, makeCtx, fractions, XRAY_DEPLOYMENTS, type Blk } from './ctx.js';
 import { scan, type Gen } from './scan.js';
@@ -30,7 +31,8 @@ function actor(input: XrayInput, who: 'X' | 'Y'): string {
 /** The one random draw of a run: a salt when the caller gave none. Recorded in the state's input, so every step replays it. */
 function withSalt(input: XrayInput): XrayInput {
   if (input === null || typeof input !== 'object' || Object.getPrototypeOf(input) !== Object.prototype || input.salt !== undefined) return input;
-  return { ...input, salt: toHex(globalThis.crypto.getRandomValues(new Uint8Array(32))) };
+  // viem's CSPRNG (noble: node:crypto under Node, including 18 without globalThis.crypto; Web Crypto elsewhere).
+  return { ...input, salt: generatePrivateKey() };
 }
 
 /**
