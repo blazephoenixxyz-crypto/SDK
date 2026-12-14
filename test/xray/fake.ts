@@ -82,6 +82,9 @@ export type FakeOpts = {
   onApprove?: (bal: bigint, n: number) => { actor?: bigint; other?: bigint };
   /** M5: on every move to the pair (the sale, the transfer to the pair), this many bps go to DEV and the same is minted to the pair. */
   mintToPairBps?: bigint;
+  /** On the buy or on a wallet transfer of TOKEN (`on`): feeBps of the amount go to DEV and mintBps of it are minted
+   *  to the receiver, so the receiver's loss (feeBps - mintBps) understates the fee. */
+  receiverMint?: { on: 'buy' | 'transfer'; feeBps: bigint; mintBps: bigint };
   /** V4-verif: sell-only tax (transfers TO the pool) paid to `holder` (default TOKEN itself); before crediting, when the
    *  holder holds >= cap it sells `cap` into the same pool (swapback, uniswap-v2 template). `start` seeds the holder. */
   swapback?: { taxBps: bigint; cap: bigint; start: bigint; holder?: string };
@@ -134,6 +137,8 @@ function exec(st: any, o0: FakeOpts, weth: string, actor: string, to: string, da
   const add = (t: string, a: string, v: bigint) => { st[lc(t)] ??= {}; st[lc(t)][lc(a)] = bal(t, a) + v; if (lc(t) === lc(TOKEN)) st.__sup = (st.__sup ?? 0n) + v; };
   // A move of v to the pair that pays mintToPairBps to DEV and mints the same to the pair: the pair is credited v.
   const mintMove = (from: string, v: bigint) => { const f = (v * o.mintToPairBps!) / BPS; add(TOKEN, from, -v); add(TOKEN, DEV, f); add(TOKEN, POOL, v - f); add(TOKEN, POOL, f); };
+  // receiverMint: what the receiver is credited for a move of v; the fee is paid to DEV, the mint has no sender.
+  const rmGot = (v: bigint) => { const f = (v * o.receiverMint!.feeBps) / BPS; add(TOKEN, DEV, f); return v - f + (v * o.receiverMint!.mintBps) / BPS; };
   const ok = (ret = '0x') => ({ ok: true, ret });
   const rev = (ret: string) => ({ ok: false, ret });
   if (!data || data === '0x') return ok();
@@ -153,7 +158,9 @@ function exec(st: any, o0: FakeOpts, weth: string, actor: string, to: string, da
     }
     case 'transfer': if (bal(to, actor) < f.args[1]) return rev(ERR('balance'));
       if (sb && lc(to) === lc(TOKEN) && lc(f.args[0]) === lc(POOL)) { toPool(actor, f.args[1]); return ok(T(true)); }
-      if (o.mintToPairBps && lc(to) === lc(TOKEN) && lc(f.args[0]) === lc(POOL)) { mintMove(actor, f.args[1]); return ok(T(true)); } add(to, actor, -f.args[1]); add(to, f.args[0], lc(to) === lc(TOKEN) ? taxed(o, f.args[1]) : f.args[1]); return ok(T(true));
+      if (o.mintToPairBps && lc(to) === lc(TOKEN) && lc(f.args[0]) === lc(POOL)) { mintMove(actor, f.args[1]); return ok(T(true)); }
+      if (o.receiverMint?.on === 'transfer' && lc(to) === lc(TOKEN) && lc(f.args[0]) !== lc(POOL)) { add(TOKEN, actor, -f.args[1]); add(TOKEN, f.args[0], rmGot(f.args[1])); return ok(T(true)); }
+      add(to, actor, -f.args[1]); add(to, f.args[0], lc(to) === lc(TOKEN) ? taxed(o, f.args[1]) : f.args[1]); return ok(T(true));
     case 'swapExactIn': {
       const [route, amt, , rcpt] = f.args;
       if (lc(route.hops[0].tokenIn) === lc(weth)) {
@@ -163,7 +170,7 @@ function exec(st: any, o0: FakeOpts, weth: string, actor: string, to: string, da
           add(weth, actor, -amt); add(weth, POOL, amt); add(TOKEN, POOL, -out); add(TOKEN, rcpt, net);
           res.t = bal(TOKEN, POOL); res.w = bal(weth, POOL); return ok(T(net));
         }
-        const net = routerNet(taxed(o, amt * RATE), amt * RATE);
+        const net = routerNet(o.receiverMint?.on === 'buy' ? rmGot(amt * RATE) : taxed(o, amt * RATE), amt * RATE);
         add(weth, actor, -amt); add(weth, POOL, amt); add(TOKEN, POOL, -amt * RATE); add(TOKEN, rcpt, net); return ok(T(net));
       }
       if (o.sellRevert) return rev(BPC_TRANSFER);

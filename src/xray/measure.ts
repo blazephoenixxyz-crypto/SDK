@@ -188,7 +188,8 @@ export function measure(r: ProbeResult, { feeBps = PROTOCOL_FEE_BPS_V1, tier }: 
  * the token's supply must not change: a fall of the actor's balance is at least that much tax on holding or approving
  * (a lower bound, so it feeds taxFloorBps), any other change or an unread value is NOT_MEASURED. Supply minted inside a
  * move can credit the receiver with tokens the sender never sent, so that move's receiver-side reading is not
- * identifiable (its plain reading stays a lower bound where it already fed the floor); supply unread around a move leaves
+ * identifiable; it is still a lower bound on the tax and feeds the floor before it is cleared (no reading, no downgrade
+ * of a CONDEMN); supply unread around a move leaves
  * the reading as it is and only bars MEASURED.
  */
 const MINT_READ = { buy: 'buyTaxBps', sell: 'sellTaxSwapBps', transfer: 'transferTaxBps', poolTransfer: 'sellTaxBps', sellLater: 'sellLaterTaxSwapBps' } as const;
@@ -209,7 +210,7 @@ function continuity(r: ProbeResult, out: Measure, floor: (x: bigint | null) => v
     if (!Object.hasOwn(minted, move)) continue;
     const v = minted[move];
     if (v === null) flag(`${move}: total supply not read around the move`);
-    else if (v > 0n) { out[k] = null; flag(`${move}: supply minted inside the move: tax not identifiable`); }
+    else if (v > 0n) { floor(out[k]); out[k] = null; flag(`${move}: supply minted inside the move: tax not identifiable`); }
   }
 }
 
