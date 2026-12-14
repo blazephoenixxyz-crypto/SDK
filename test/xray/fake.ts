@@ -157,10 +157,9 @@ function exec(st: any, o0: FakeOpts, weth: string, actor: string, to: string, da
       return ok(preview(f.args[0], f.args[1], f.args[2], can, { gross, ...quoterNet(gross, cv!.safetyBps ?? 0n) }));
     }
     case 'transfer': if (bal(to, actor) < f.args[1]) return rev(ERR('balance'));
+      if (o.receiverMint?.on === 'transfer' && lc(to) === lc(TOKEN) && lc(f.args[0]) === lc(st.__wallet ??= f.args[0])) { add(TOKEN, actor, -f.args[1]); add(TOKEN, f.args[0], rmGot(f.args[1])); return ok(T(true)); }
       if (sb && lc(to) === lc(TOKEN) && lc(f.args[0]) === lc(POOL)) { toPool(actor, f.args[1]); return ok(T(true)); }
-      if (o.mintToPairBps && lc(to) === lc(TOKEN) && lc(f.args[0]) === lc(POOL)) { mintMove(actor, f.args[1]); return ok(T(true)); }
-      if (o.receiverMint?.on === 'transfer' && lc(to) === lc(TOKEN) && lc(f.args[0]) !== lc(POOL)) { add(TOKEN, actor, -f.args[1]); add(TOKEN, f.args[0], rmGot(f.args[1])); return ok(T(true)); }
-      add(to, actor, -f.args[1]); add(to, f.args[0], lc(to) === lc(TOKEN) ? taxed(o, f.args[1]) : f.args[1]); return ok(T(true));
+      if (o.mintToPairBps && lc(to) === lc(TOKEN) && lc(f.args[0]) === lc(POOL)) { mintMove(actor, f.args[1]); return ok(T(true)); } add(to, actor, -f.args[1]); add(to, f.args[0], lc(to) === lc(TOKEN) ? taxed(o, f.args[1]) : f.args[1]); return ok(T(true));
     case 'swapExactIn': {
       const [route, amt, , rcpt] = f.args;
       if (lc(route.hops[0].tokenIn) === lc(weth)) {
