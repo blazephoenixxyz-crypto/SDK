@@ -3630,5 +3630,49 @@ console.log('thirdParty');
   __resetSecrets();
 }
 
+{
+  // Authorization values and Basic tokens: the vectors shared with the Hermes plugin and the MCP server
+  // (same bytes, same sha256), on redactSecrets and on the path every SDK error takes (BlazeError ->
+  // scrubUrls -> redactKnown, the remembered URLs). Red on 7db2e1f except the four controls and a cut piece glued before Basic: one quoted
+  // auth-param, spaces around '=', a list then a bare token, JSON-escaped quotes, punctuation after a
+  // Basic token, a cut piece that took the header name or split a token. Mutants (each red here): the
+  // auth-param list back to two or more; no spaces around '='; the JSON-escaped value dropped; the
+  // quoted pair not read; nothing after the list; the scheme lookahead taking '='; the Basic token read
+  // up to the next gap; the basic spans found after the cut (apply without basicSpans(text)); the header
+  // pass once in apply, or once on the error path with no URL remembered (a cut piece glued before Basic,
+  // or two Basic tokens with no gap, keep their boundary only in the joined text).
+  const raw = readFileSync(new URL('../test/fixtures/auth-vectors.json', import.meta.url));
+  eq('auth vectors: same bytes as Hermes and MCP', createHash('sha256').update(raw).digest('hex'), '9a24632f55d0d37b985fea76b2d949d6264f02369cc6a4dc74a8ff1c51713f0f');
+  const V = JSON.parse(raw.toString('utf8')) as { mark: string; cases: { name: string; secrets: string[]; text: string; expect: string }[] };
+  eq('auth vectors: mark and count', [V.mark, V.cases.length], [SECRET_MARK, 24]);
+  for (const c of V.cases) {
+    eq(`auth vector: ${c.name}`, redactSecrets(c.text, c.secrets), c.expect);
+    __resetSecrets();
+    for (const u of c.secrets) rememberSecret(u);
+    eq(`auth vector, error path: ${c.name}`, new BlazeError('rpc_error', c.text).message, c.expect);
+    __resetSecrets();
+  }
+}
+
+{
+  // A credential long enough to break a spread of its bytes into String.fromCharCode (RangeError):
+  // redactSecrets answers, and rememberSecret neither throws nor leaves a URL that makes every later
+  // call throw. Red on 7db2e1f (RangeError). Mutant: utf8 back to String.fromCharCode(...bytes).
+  const pw = 'p'.repeat(150_000);
+  const url = `https://user9:${pw}@rpc.example.org/`;
+  eq('a 150,000-character password is taken out', redactSecrets(`node said ${pw} end`, [url]), 'node said [redacted] end');
+  __resetSecrets();
+  let threw = '';
+  try {
+    rememberSecret(url);
+    rememberSecret('https://user9:anotherpassword@rpc2.example.org/');
+  } catch (e) {
+    threw = (e as Error).name;
+  }
+  eq('... and remembering it, then another URL, throws nothing', threw, '');
+  eq('... and both stay taken out of an error', new BlazeError('rpc_error', `a ${pw} b anotherpassword c`).message, 'a [redacted] b [redacted] c');
+  __resetSecrets();
+}
+
 console.log(`\n${failed === 0 ? '✅' : '❌'} ${passed} passed, ${failed} failed\n`);
 if (failed > 0) process.exit(1);

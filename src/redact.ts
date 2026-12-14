@@ -157,49 +157,94 @@ function cmp(a: string, b: string): number {
 }
 const order = (keys: Iterable<string>) => [...keys].sort((a, b) => cps(b) - cps(a) || cmp(a, b));
 
-/** text with every match of a skeleton in longs replaced, from its first to its last character. */
-function cut(text: string, longs: readonly string[]): string {
-  let s = skel(text);
+type Span = [number, number];
+/** A text being cut: text[k] stands for source.slice(lo[k], hi[k]) (null: the source itself). */
+type Cutting = { text: string; lo: number[] | null; hi: number[] | null };
+
+/** st with every hit [a, b) replaced by MARK; the source span of each hit goes to spans. */
+function put(st: Cutting, hits: Span[], spans: Span[]): void {
+  const { text } = st;
+  const lo = st.lo ?? Array.from({ length: text.length }, (_, k) => k);
+  const hi = st.hi ?? Array.from({ length: text.length }, (_, k) => k + 1);
+  let out = '';
+  const nlo: number[] = [];
+  const nhi: number[] = [];
+  let last = 0;
+  for (const [a, b] of hits) {
+    const src: Span = [lo[a]!, hi[b - 1]!];
+    spans.push(src);
+    out += text.slice(last, a) + MARK;
+    for (let k = last; k < a; k++) { nlo.push(lo[k]!); nhi.push(hi[k]!); }
+    for (let k = 0; k < MARK.length; k++) { nlo.push(src[0]); nhi.push(src[1]); }
+    last = b;
+  }
+  for (let k = last; k < text.length; k++) { nlo.push(lo[k]!); nhi.push(hi[k]!); }
+  st.text = out + text.slice(last);
+  st.lo = nlo;
+  st.hi = nhi;
+}
+
+/** Every match of a skeleton in longs replaced in st (put), from its first to its last character. */
+function cut(st: Cutting, longs: readonly string[], spans: Span[]): void {
+  let s = skel(st.text);
   for (const f of longs) {
-    const hits: [number, number][] = [];
+    const hits: Span[] = [];
     let i = s.sk.indexOf(f);
     while (i >= 0) {
       hits.push([s.from[i]!, s.to[i + f.length - 1]!]);
       i = s.sk.indexOf(f, i + f.length);
     }
     if (hits.length) {
-      let out = '';
-      let last = 0;
-      for (const [a, b] of hits) {
-        out += text.slice(last, a) + MARK;
-        last = b;
-      }
-      text = out + text.slice(last);
-      s = skel(text);
+      put(st, hits, spans);
+      s = skel(st.text);
     }
   }
-  return text;
 }
 
 const alnum = (c: string | undefined) => c !== undefined && /^[A-Za-z0-9]$/.test(c);
 
-/** text with every match of the skeleton k replaced where it stands alone: no [A-Za-z0-9] just
- *  before its first or just after its last character. */
-function alone(text: string, k: string): string {
+/** Every match of the skeleton k replaced in st (put) where it stands alone: no [A-Za-z0-9] just before
+ *  its first or just after its last character. */
+function alone(st: Cutting, k: string, spans: Span[]): void {
+  const { text } = st;
   const s = skel(text);
-  let out = '';
-  let last = 0;
+  const hits: Span[] = [];
   let i = s.sk.indexOf(k);
   while (i >= 0) {
     const a = s.from[i]!;
     const b = s.to[i + k.length - 1]!;
     if (!alnum(a > 0 ? text[a - 1] : undefined) && !alnum(text[b])) {
-      out += text.slice(last, a) + MARK;
-      last = b;
+      hits.push([a, b]);
       i = s.sk.indexOf(k, i + k.length);
     } else {
       i = s.sk.indexOf(k, i + 1);
     }
+  }
+  if (hits.length) put(st, hits, spans);
+}
+
+/** text with every span replaced by MARK; spans that overlap are joined (one MARK), spans that only touch
+ *  are not. */
+function join(text: string, spans: Span[]): string {
+  spans.sort((x, y) => x[0] - y[0] || x[1] - y[1]);
+  let out = '';
+  let last = 0;
+  let a = 0;
+  let b = -1;
+  for (const [x, y] of spans) {
+    if (x < b) {
+      b = Math.max(b, y);
+      continue;
+    }
+    if (b >= 0) {
+      out += text.slice(last, a) + MARK;
+      last = b;
+    }
+    [a, b] = [x, y];
+  }
+  if (b >= 0) {
+    out += text.slice(last, a) + MARK;
+    last = b;
   }
   return out + text.slice(last);
 }
@@ -207,8 +252,13 @@ function alone(text: string, k: string): string {
 // ---- Basic credentials: every byte sequence a client may encode, and the header whatever it holds ----
 // A byte string holds one byte per character (0-255), as btoa and atob read and write it.
 
-/** The UTF-8 bytes of s. */
-const utf8 = (s: string): string => String.fromCharCode(...new TextEncoder().encode(s));
+/** The UTF-8 bytes of s, one character at a time: a spread of every byte would throw RangeError on a
+ *  long credential. */
+const utf8 = (s: string): string => {
+  let out = '';
+  for (const b of new TextEncoder().encode(s)) out += String.fromCharCode(b);
+  return out;
+};
 /** The bytes of s written one per character (latin-1, what btoa and HTTP clients send), or null when a
  *  character is above U+00FF and has no such form. */
 const latin1 = (s: string): string | null => (/^[\x00-\xff]*$/.test(s) ? s : null);
@@ -235,25 +285,38 @@ function unbase64(t: string): string | null {
   return atob(s + '='.repeat((4 - (s.length % 4)) % 4));
 }
 
-/** The value of an Authorization header (any header name ending in it): an auth-param list
- *  (Digest and the like), or one token. Explicit ASCII classes only, so the plugin's regex is this one. */
+/** The value of an Authorization header (any header name ending in it): a list of one or more auth-params
+ *  (Digest and the like) and what follows it up to the next gap, or one token. An auth-param: a name, '='
+ *  (spaces before it, or after it when a quote follows: a padded base64 token then a word is no
+ *  parameter), then a quoted value (quoted pairs read), the same quoted value as JSON
+ *  writes it (\"...\"), or a token. Explicit ASCII classes only, so the plugin's regex is this one;
+ *  no two ways to match the same text, so no backtracking blow-up. */
 const C = String.raw`(?:[^ \t\r\n"'<>\\]|\\[^ \t\r\n"'<>\\])+`;
-const P = String.raw`[A-Za-z0-9!#$%&*+.^_\x60|~-]+=(?:"[^"\r\n]*"|[^ \t\r\n",]*)`;
-const AUTH = new RegExp(String.raw`(^|[^A-Za-z0-9_-])([A-Za-z0-9_-]*authorization\\?["']?[ \t]*[:=][ \t]*\\?["']?)([A-Za-z][A-Za-z0-9!#$%&*+.^_\x60|~-]*[ \t]+(?=[^ \t\r\n]))?(${P}(?:[ \t]*,[ \t]*${P})+|${C})`, 'gi');
-/** A Basic token anywhere: the word basic, then a token that reads as base64 of bytes holding ':'. */
-const BASIC = new RegExp(String.raw`(^|[^A-Za-z0-9_-])(basic[ \t]+)(${C})`, 'gi');
+const P = String.raw`[A-Za-z0-9!#$%&*+.^_\x60|~-]+(?:[ \t]+=[ \t]*|=(?:[ \t]+(?=\\?"))?)(?:"(?:[^"\\\r\n]|\\[^\r\n])*"|\\"(?:[^"\\\r\n]|\\[^"\r\n])*\\"|[^ \t\r\n",]*)`;
+const AUTH = new RegExp(String.raw`(^|[^A-Za-z0-9_-])([A-Za-z0-9_-]*authorization\\?["']?[ \t]*[:=][ \t]*\\?["']?)([A-Za-z][A-Za-z0-9!#$%&*+.^_\x60|~-]*[ \t]+(?=[^ \t\r\n=]))?(${P}(?:[ \t]*,[ \t]*${P})*(?:${C})?|${C})`, 'gi');
+/** A Basic token anywhere: the word basic, then a base64 or base64url token (punctuation after it is not
+ *  part of it) that reads as bytes holding ':'. */
+const BASIC = /(^|[^A-Za-z0-9_-])(basic[ \t]+)([A-Za-z0-9+/_-]+=*)/gi;
 /** A run that may be base64 or base64url. */
 const RUN = /[A-Za-z0-9+/_-]+={0,2}/g;
 
 /** text with every Authorization value, every Basic token and every base64 run that reads as a known
  *  credential (or as a known user, ':' and anything) replaced by MARK; scheme and header name are kept. */
 function basic(text: string, keys: Keys): string {
-  text = text.replace(AUTH, (_m, pre: string, name: string, scheme: string | undefined) => `${pre}${name}${scheme ?? ''}${MARK}`);
-  text = text.replace(BASIC, (m, pre: string, word: string, tok: string) => (unbase64(tok)?.includes(':') ? `${pre}${word}${MARK}` : m));
-  return text.replace(RUN, (m) => {
-    const b = unbase64(m);
-    return b !== null && (keys.creds.has(b) || keys.users.some((u) => b.startsWith(`${u}:`))) ? MARK : m;
-  });
+  return join(text, basicSpans(text, keys));
+}
+
+/** The spans basic replaces: the value of every Authorization match, every Basic token, every run. */
+function basicSpans(text: string, keys: Keys): Span[] {
+  const spans: Span[] = [];
+  const end = (m: RegExpMatchArray): Span => [m.index! + m[0].length - m.at(-1)!.length, m.index! + m[0].length];
+  for (const m of text.matchAll(AUTH)) spans.push(end(m));
+  for (const m of text.matchAll(BASIC)) if (unbase64(m[3]!)?.includes(':')) spans.push(end(m));
+  for (const m of text.matchAll(RUN)) {
+    const b = unbase64(m[0]);
+    if (b !== null && (keys.creds.has(b) || keys.users.some((u) => b.startsWith(`${u}:`)))) spans.push(end(m));
+  }
+  return spans;
 }
 
 /** The skeletons to take out, and what a Basic credential of the URLs is: the bytes of user:password
@@ -300,12 +363,15 @@ function keysOf(secrets: Iterable<string>, min = SHORT): Keys | null {
   return { longs: order(longs), shorts: byKey.map(sk), creds: basicCreds, users };
 }
 
-/** The pieces cut, then the Authorization values, Basic tokens and base64 of a known credential (basic).
- *  No Buffer: the SDK also runs in browsers. */
+/** The pieces cut and the Authorization values, Basic tokens and base64 of a known credential (basic),
+ *  both found in the text as given: a cut piece can neither take a header name away nor split a token.
+ *  Then basic once more on the result. No Buffer: the SDK also runs in browsers. */
 function apply(text: string, keys: Keys): string {
-  text = cut(text, keys.longs);
-  for (const k of keys.shorts) text = alone(text, k);
-  return basic(text, keys);
+  const spans = basicSpans(text, keys);
+  const st: Cutting = { text, lo: null, hi: null };
+  cut(st, keys.longs, spans);
+  for (const k of keys.shorts) alone(st, k, spans);
+  return basic(join(text, spans), keys);
 }
 
 /** Text with every piece of every URL in secrets taken out, in every written form (FORMS, and base64
@@ -347,5 +413,5 @@ export function __resetSecrets(): void {
 /** text with every remembered piece of every remembered RPC URL taken out (rememberSecret), and every
  *  Authorization value and Basic token whatever URL it came from. */
 export function redactKnown(text: string): string {
-  return known.size === 0 ? basic(text, NONE) : apply(text, knownKeys);
+  return apply(text, known.size === 0 ? NONE : knownKeys);
 }
