@@ -1,7 +1,41 @@
 # Changelog
 
-## Unreleased
+## Unreleased — X-Ray: the probe's free choices, fractions and balances are no longer a way out
 
+### xray: a token can no longer tell the probe from a user by what the probe chose
+
+- Actors: when `X`/`Y` are not given they come from a 32-byte `salt` that `xrayStart` draws once
+  and records in the state input, so they cannot be precomputed from the public input. `N`, `X`,
+  `Y` and `salt` are validated (`bad_input`).
+- Confirmation round (tier A): the same amounts are simulated again with the approval unlimited and
+  one block before each sale, and each call at the gas it was measured to use plus wallet headroom
+  (3/2 + 50,000). A step that answers differently makes the run `NOT_MEASURED`.
+- Legacy price (tiers B, C): base fee + tip, not twice the base fee.
+- Fractions: the sale fraction (20-80 %) and the two transfer fractions (5-20 %) are drawn per run
+  from the salt, in whole percents. Every amount the probe chooses is floored to `GRID` (10,000
+  base units), where a whole-bps tax reads back exactly, rounded down or up. The later sale still
+  sells the whole remainder.
+- Continuity (tiers A, C): `totalSupply()` is read around every move next to the actor's balance.
+  Between moves neither may change: a fall of the actor's balance (a fee on approval) is a tax floor
+  and condemns at `maxTaxBps`; a rise, a supply change, or a value not read is `NOT_MEASURED`.
+  Supply minted inside a move (a fee hidden by a mint to the pair) makes that move's reading not
+  identifiable. The supply reads add up to 8 reads at tier C (10 at tier A): the tier C `eth_call` asks
+  for up to 2,400,000 more gas.
+- Reads (tier A): every balance and `totalSupply()` read goes through a forwarder that
+  `STATICCALL`s the token, injected by a code override at an address drawn from the salt (its code
+  hash changes per run), never as a transaction of the actor, so a token cannot mark an account that
+  reads its balance by transaction. Tier B's injected probe already read by `STATICCALL`; tier C reads
+  by `CALL` from Multicall3, stated in `TIER_LIMITS.C`. A node that refuses a code override in
+  `eth_simulateV1` now steps down the ladder.
+- `TIER_LIMITS` A, B and C state the actor-history, amounts and continuity and read limits.
+
+### text: lookalike tickers in other Latin letters
+
+- `skeleton` reads Latin small capitals as their capital and ligatures as their letters (the
+  Unicode confusables rows with a sequence target, now generated: 664 rows from 594).
+- `lookalike` names any other Latin letter above ASCII that is not an ASCII letter with accents
+  (IPA letters, letters with a stroke or a hook): "Latin letters outside ASCII". It is a warning, not
+  a verdict, and also names such letters in ordinary names (U+00F8, U+0142).
 - `redactSecrets`, and every `BlazeError` message through the remembered RPC URLs: a Basic credential of a configured RPC URL is taken out in every byte sequence a client may send for `user:password`: percent-decoded, as written and percent-encoded, each in UTF-8 and in latin-1 (one byte per character, as `btoa` and HTTP clients encode it), in base64 and base64url, padded or not, in every spelling the other pieces are taken out in. A base64 run that reads as a configured user followed by `:` is taken out whatever the password. The value of any header whose name ends in `authorization`, in any letter case (`Proxy-Authorization` included; one token or an auth-param list such as Digest), becomes `[redacted]` with the header name and scheme kept, whatever URL it came from; so does a token after the word `basic` that reads as base64 of bytes holding `:`. A `Basic realm=` challenge and the words `basic auth` are kept. An Authorization value and a Basic token are taken out even when no RPC URL is remembered. Pinned by 17 new vectors shared with the MCP server and the Hermes plugin (66 cases, 54 redact and 12 seal) and by checks on the `BlazeError` path.
 
 ## 1.10.0 — lookalike confusables table; simulate reads the allowance; usdValue price impact

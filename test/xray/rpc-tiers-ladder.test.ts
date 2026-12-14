@@ -10,7 +10,7 @@ import { makeCtx } from '../../src/xray/ctx.js';
 import { MC3 } from '../../src/xray/abi.js';
 import { fakeNode, drive, fakeBlk, TOKEN, type FakeOpts } from './fake.js';
 
-const IDS = { X: '0x' + '11'.repeat(20), Y: '0x' + '22'.repeat(20) };
+const IDS = { X: '0x' + '11'.repeat(20), Y: '0x' + '22'.repeat(20), F: '0x' + 'f5'.repeat(20) };
 const BLK = fakeBlk();
 const E = (code: number, message = 'x') => ({ jsonrpc: '2.0', id: 1, error: { code, message } });
 const H400 = (code: number, message = 'x') => ({ httpStatus: 400, body: JSON.stringify(E(code, message)) });

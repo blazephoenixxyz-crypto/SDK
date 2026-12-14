@@ -1,25 +1,38 @@
 // @blazephoenix/sdk/xray: the own honeypot instrument, sans-IO (DEEP §3.0). xrayStart/xrayStep are pure;
 // runXray is the only function with I/O and only through the injected transport.
 import { getAddress, keccak256, toHex } from 'viem';
+import { generatePrivateKey } from 'viem/accounts';
 import { startProgram, stepProgram, inputHash, XrayError, type Io, type Rpc, type State, type Step } from './step.js';
-import { pinBlock, makeCtx, XRAY_DEPLOYMENTS, type Blk } from './ctx.js';
+import { pinBlock, makeCtx, fractions, XRAY_DEPLOYMENTS, type Blk } from './ctx.js';
 import { scan, type Gen } from './scan.js';
 import { classifyRpcReply } from './rpc.js';
 import { buildReport, type XrayReport } from './report.js';
 import { validMaxTaxBps } from './measure.js';
 import { nitroUncovered } from './tiers.js';
 
-export type XrayInput = { chainId: number; token: string; amountIn: bigint; maxTaxBps: number; N?: number; X?: string; Y?: string };
+/**
+ * `salt` (32 bytes, hex) seeds the actors X and Y when they are not given. xrayStart draws it when absent, so no token can precompute the probe from the public input;
+ * pass it only to replay a run.
+ */
+export type XrayInput = { chainId: number; token: string; amountIn: bigint; maxTaxBps: number; N?: number; X?: string; Y?: string; salt?: string };
 export type Transport = (batch: Rpc[]) => Promise<unknown[]>;
 export { XrayError, type Rpc, type State, type Step, type XrayReport };
 export { classifyRpcReply } from './rpc.js';
 export { meet, combine, normalize, REQUIRED } from './lattice.js';
 
 const ADDR = /^0x[0-9a-fA-F]{40}$/;
+const SALT = /^0x[0-9a-fA-F]{64}$/;
+/** A caller's actor is used as given; otherwise it is derived from the per-run salt, never from the public input alone. */
 function actor(input: XrayInput, who: 'X' | 'Y'): string {
   const given = input[who];
   if (given !== undefined) return getAddress(given);
-  return getAddress('0x' + keccak256(toHex(`blazephoenix-xray:${who}:${inputHash(input)}`)).slice(-40));
+  return getAddress('0x' + keccak256(toHex(`blazephoenix-xray:${who}:${input.salt}:${inputHash(input)}`)).slice(-40));
+}
+/** The one random draw of a run: a salt when the caller gave none. Recorded in the state's input, so every step replays it. */
+function withSalt(input: XrayInput): XrayInput {
+  if (input === null || typeof input !== 'object' || Object.getPrototypeOf(input) !== Object.prototype || input.salt !== undefined) return input;
+  // viem's CSPRNG (noble: node:crypto under Node, including 18 without globalThis.crypto; Web Crypto elsewhere).
+  return { ...input, salt: generatePrivateKey() };
 }
 
 /**
@@ -35,7 +48,7 @@ function* samePin(blk: Blk): Gen<string | null> {
 }
 
 /** An explicitly undefined N, X or Y is the omitted one: same canonical input, inputHash and actors. */
-const OPT = ['N', 'X', 'Y'] as const;
+const OPT = ['N', 'X', 'Y', 'salt'] as const;
 function normInput(input: XrayInput): XrayInput {
   if (input === null || typeof input !== 'object' || Object.getPrototypeOf(input) !== Object.prototype) return input;
   if (!OPT.some((k) => Object.hasOwn(input, k) && input[k] === undefined)) return input;
@@ -50,11 +63,16 @@ function* xrayProgram(input: XrayInput, io: Io): Gen<XrayReport> {
   if (typeof input.amountIn !== 'bigint' || input.amountIn <= 0n) throw new XrayError('bad_input', 'amountIn');
   if (input.maxTaxBps === undefined) throw new XrayError('bad_input', 'maxTaxBps is an owner decision: pass it');
   if (!validMaxTaxBps(input.maxTaxBps)) throw new XrayError('bad_input', 'maxTaxBps must be an integer in [1, 10000]');
+  if (input.N !== undefined && !(Number.isSafeInteger(input.N) && input.N >= 1)) throw new XrayError('bad_input', 'N must be a safe integer >= 1');
+  for (const who of ['X', 'Y'] as const) if (input[who] !== undefined && (typeof input[who] !== 'string' || !ADDR.test(input[who]!))) throw new XrayError('bad_input', who);
+  if (typeof input.salt !== 'string' || !SALT.test(input.salt)) throw new XrayError('bad_input', 'salt must be 32 bytes of hex');
   const N = input.N ?? 100;
   const blk = yield* pinBlock(input.chainId, getAddress(input.token));
   io.pin({ number: BigInt(blk.number), hash: blk.hash });
-  const ids = { X: actor(input, 'X'), Y: actor(input, 'Y') };
-  const mk = (o: any = {}) => makeCtx(input.chainId, input.token, blk, { buyIn: input.amountIn, N, mode: 'd4', ...o }, ids);
+  // F, the tier A read forwarder (tiers.ts READ_FORWARDER), is never given: always drawn from the salt.
+  const ids = { X: actor(input, 'X'), Y: actor(input, 'Y'), F: getAddress('0x' + keccak256(toHex(`blazephoenix-xray:F:${input.salt}:${inputHash(input)}`)).slice(-40)) };
+  const fr = fractions(input.salt);
+  const mk = (o: any = {}) => makeCtx(input.chainId, input.token, blk, { buyIn: input.amountIn, N, mode: 'd4', fr, ...o }, ids);
   const sc0 = blk.code?.token === false
     ? { tier: null, rung: null, status: 'NOT_MEASURED', why: 'token has no code at the pinned block', uncovered: null, limits: [], probes: [] }
     : yield* scan(mk, [], { noC: blk.code?.mc3 === false ? 'Multicall3 codehash differs from the pin: tier C unavailable' : undefined });
@@ -67,7 +85,7 @@ function* xrayProgram(input: XrayInput, io: Io): Gen<XrayReport> {
   return moved && r.verdict !== 'CONDEMN' ? report({ ...sc0, status: 'NOT_MEASURED', why: moved }) : r;
 }
 
-export const xrayStart = (input: XrayInput): Step<XrayReport> => startProgram(xrayProgram, normInput(input));
+export const xrayStart = (input: XrayInput): Step<XrayReport> => startProgram(xrayProgram, withSalt(normInput(input)));
 export const xrayStep = (state: State, responses: unknown[]): Step<XrayReport> => stepProgram(xrayProgram, state, responses);
 
 /**

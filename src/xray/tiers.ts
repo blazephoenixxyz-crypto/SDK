@@ -6,12 +6,19 @@
 // classifyRpcReply (rpc.ts, decision (c): an HTTP 4xx JSON-RPC error body is that error); tierVerdict is a meet().
 import { encodeFunctionData, decodeFunctionResult } from 'viem';
 import { QUOTER_ABI, ROUTER_ABI, ERC20_ABI, MC3_ABI, MC3, PROBE } from './abi.js';
-import { classifyRpcReply } from './rpc.js';
+import { classifyRpcReply, INVALID_PARAMS } from './rpc.js';
 import { meet, type Verdict } from './lattice.js';
 
 export const TIER_ORDER = ['A', 'B', 'C']; // most faithful first
 export const KIND_V4 = 4;
 const BPS = 10_000n;
+/**
+ * Every amount the probe chooses (the sale, the wallet transfer, the transfer to the pair) is floored to a multiple of
+ * GRID base units: then amount * t / 10,000 is a whole number for every whole-bps tax t, so the tax a token takes,
+ * rounded up or down, reads back as exactly t (measure.ts lossBps) and the verdict does not depend on the drawn fraction.
+ */
+export const GRID = 10_000n;
+const onGrid = (v: bigint) => (v / GRID) * GRID;
 const UM: any = { BAL_X: 1n, POOL_BUY: 2n, POOL_SELL: 4n, BAL_Y: 8n, SELF: 16n, WETH: 32n }; // XRayProbe.sol:127-132
 const hex = (n: any) => '0x' + BigInt(n).toString(16);
 const lc = (a: any) => String(a).toLowerCase();
@@ -57,7 +64,8 @@ export function classifyProbe(tier: any, resp: any) {
     return rs[0].success ? { cls: 'ok' } : { cls: 'reverted', why: 'probe reverted' };
   }
   // -32601 may carry `data` (JSON-RPC 2.0 §5.1): a missing method is a missing tier before any revert reading.
-  if (!pe.missing && (pe.code === 3 || pe.data !== undefined)) return { cls: 'reverted', why: 'probe reverted' };
+  // -32602 (invalid params, data null or not) is a refused override, so it steps down like a missing tier.
+  if (!pe.missing && pe.code !== INVALID_PARAMS && (pe.code === 3 || pe.data !== undefined)) return { cls: 'reverted', why: 'probe reverted' };
   return { cls: 'down', code: pe.code ?? null, why: `probe error ${pe.code ?? '?'}` };
 }
 
@@ -105,6 +113,7 @@ export function tierVerdict(perTier: Record<string, unknown>) {
 
 // ---------------------------------------------------------------- the step plan (shared by A and C)
 const bal = (token: any, who: any) => encodeFunctionData({ abi: ERC20_ABI, functionName: 'balanceOf', args: [who] });
+const supply = () => encodeFunctionData({ abi: ERC20_ABI, functionName: 'totalSupply' });
 const approve = (spender: any, v: any) => encodeFunctionData({ abi: ERC20_ABI, functionName: 'approve', args: [spender, v] });
 const transfer = (to: any, v: any) => encodeFunctionData({ abi: ERC20_ABI, functionName: 'transfer', args: [to, v] });
 const quote = (tIn: any, tOut: any, v: any) => encodeFunctionData({ abi: QUOTER_ABI, functionName: 'previewPlan', args: [tIn, tOut, v] });
@@ -120,17 +129,21 @@ export function hopPools(legs: any) {
 function snap(tag: any, ctx: any, X: any, pools: any, blk: any) {
   const s = [{ id: `${tag}:x`, blk, to: ctx.token, data: bal(ctx.token, X), kind: 'read' },
     { id: `${tag}:w`, blk, to: ctx.weth, data: bal(ctx.weth, X), kind: 'read' },
-    { id: `${tag}:s`, blk, to: ctx.token, data: bal(ctx.token, ctx.token), kind: 'read' }];
+    { id: `${tag}:s`, blk, to: ctx.token, data: bal(ctx.token, ctx.token), kind: 'read' },
+    { id: `${tag}:t`, blk, to: ctx.token, data: supply(), kind: 'read' }];
   pools.forEach((p: any, i: any) => s.push({ id: `${tag}:p${i}`, blk, to: ctx.token, data: bal(ctx.token, p), kind: 'read' }));
   return s;
 }
 
+const MAX_UINT = 2n ** 256n - 1n;
 /**
  * The ordered steps for what is known so far. `X` is the actor (A: fresh EOA; C: Multicall3).
  * Blocks: 1 wrap+approve+quote; 2 buy; 3 approve+quote+sell; 4 transfers; L sell later (A only).
  * The sequence and the amounts follow XRayProbe.probe() (XRayProbe.sol:134-175) so the Δ match.
+ * `alt` (the confirmation round, tier A): the same amounts, but each sale's approval is unlimited and given one
+ * block before the sale. The approval is a free choice of the probe, so an honest token answers both rounds alike.
  */
-export function planSteps(ctx: any, known: any, tier: any) {
+export function planSteps(ctx: any, known: any, tier: any, alt = false) {
   const X = tier === 'C' ? MC3 : ctx.X;
   const st: any[] = [];
   st.push({ id: 'wrap', blk: 1, to: ctx.weth, data: encodeFunctionData({ abi: ERC20_ABI, functionName: 'deposit' }), value: ctx.buyIn, kind: 'call' });
@@ -142,7 +155,7 @@ export function planSteps(ctx: any, known: any, tier: any) {
   st.push({ id: 'buy', blk: 2, to: ctx.router, data: swap(known.routeBuy, ctx.buyIn, X, ctx.deadline), kind: 'call' });
   st.push(...snap('buyB', ctx, X, bp.pools, 2));
   if (known.sellAmt === undefined || known.sellAmt === 0n) return st;
-  st.push({ id: 'approveOut', blk: 3, to: ctx.token, data: approve(ctx.router, known.sellAmt), kind: 'bool' });
+  st.push({ id: 'approveOut', blk: alt ? 2 : 3, to: ctx.token, data: approve(ctx.router, alt ? MAX_UINT : known.sellAmt), kind: 'bool' });
   st.push({ id: 'quoteSell', blk: 3, to: ctx.quoter, data: quote(ctx.token, ctx.weth, known.sellAmt), kind: 'quote' });
   if (!known.routeSell) return st;
   const sp = hopPools(known.routeSell.hops[0].legs);
@@ -151,9 +164,9 @@ export function planSteps(ctx: any, known: any, tier: any) {
   st.push(...snap('sellB', ctx, X, sp.pools, 3));
   if (known.left === undefined) return st;
   if (known.tAmt > 0n) {
-    st.push({ id: 'tr:x0', blk: 4, to: ctx.token, data: bal(ctx.token, X), kind: 'read' }, { id: 'tr:y0', blk: 4, to: ctx.token, data: bal(ctx.token, ctx.Y), kind: 'read' });
+    st.push({ id: 'tr:x0', blk: 4, to: ctx.token, data: bal(ctx.token, X), kind: 'read' }, { id: 'tr:y0', blk: 4, to: ctx.token, data: bal(ctx.token, ctx.Y), kind: 'read' }, { id: 'tr:t0', blk: 4, to: ctx.token, data: supply(), kind: 'read' });
     st.push({ id: 'transfer', blk: 4, to: ctx.token, data: transfer(ctx.Y, known.tAmt), kind: 'bool' });
-    st.push({ id: 'tr:x1', blk: 4, to: ctx.token, data: bal(ctx.token, X), kind: 'read' }, { id: 'tr:y1', blk: 4, to: ctx.token, data: bal(ctx.token, ctx.Y), kind: 'read' });
+    st.push({ id: 'tr:x1', blk: 4, to: ctx.token, data: bal(ctx.token, X), kind: 'read' }, { id: 'tr:y1', blk: 4, to: ctx.token, data: bal(ctx.token, ctx.Y), kind: 'read' }, { id: 'tr:t1', blk: 4, to: ctx.token, data: supply(), kind: 'read' });
   }
   if (known.pAmt > 0n && known.poolTransferTo) {
     const P = known.poolTransferTo;
@@ -162,13 +175,13 @@ export function planSteps(ctx: any, known: any, tier: any) {
     const W = known.poolTransferAnchor;
     const side = (i: number) => [{ id: `pt:s${i}`, blk: 4, to: ctx.token, data: bal(ctx.token, ctx.token), kind: 'read' },
       ...(W ? [{ id: `pt:o${i}`, blk: 4, to: W, data: bal(W, P), kind: 'read' }] : [])];
-    st.push({ id: 'pt:x0', blk: 4, to: ctx.token, data: bal(ctx.token, X), kind: 'read' }, { id: 'pt:y0', blk: 4, to: ctx.token, data: bal(ctx.token, P), kind: 'read' }, ...side(0));
+    st.push({ id: 'pt:x0', blk: 4, to: ctx.token, data: bal(ctx.token, X), kind: 'read' }, { id: 'pt:y0', blk: 4, to: ctx.token, data: bal(ctx.token, P), kind: 'read' }, { id: 'pt:t0', blk: 4, to: ctx.token, data: supply(), kind: 'read' }, ...side(0));
     st.push({ id: 'poolTransfer', blk: 4, to: ctx.token, data: transfer(P, known.pAmt), kind: 'bool' });
-    st.push({ id: 'pt:x1', blk: 4, to: ctx.token, data: bal(ctx.token, X), kind: 'read' }, { id: 'pt:y1', blk: 4, to: ctx.token, data: bal(ctx.token, P), kind: 'read' }, ...side(1));
+    st.push({ id: 'pt:x1', blk: 4, to: ctx.token, data: bal(ctx.token, X), kind: 'read' }, { id: 'pt:y1', blk: 4, to: ctx.token, data: bal(ctx.token, P), kind: 'read' }, { id: 'pt:t1', blk: 4, to: ctx.token, data: supply(), kind: 'read' }, ...side(1));
   }
   st.push({ id: 'rem', blk: 4, to: ctx.token, data: bal(ctx.token, X), kind: 'read' });
   if (tier !== 'A' || known.rem === undefined || known.rem === 0n) return st;
-  st.push({ id: 'approveLater', blk: 5, to: ctx.token, data: approve(ctx.router, known.rem), kind: 'bool' });
+  st.push({ id: 'approveLater', blk: alt ? 4 : 5, to: ctx.token, data: approve(ctx.router, alt ? MAX_UINT : known.rem), kind: 'bool' });
   st.push({ id: 'quoteLater', blk: 5, to: ctx.quoter, data: quote(ctx.token, ctx.weth, known.rem), kind: 'quote' });
   if (!known.routeLater) return st;
   const lp = hopPools(known.routeLater.hops[0].legs);
@@ -179,17 +192,47 @@ export function planSteps(ctx: any, known: any, tier: any) {
 }
 
 // ---------------------------------------------------------------- requests (every one pinned to ctx.block)
-const GAS: any = { read: 300_000n, bool: 400_000n, call: 3_000_000n, quote: 8_000_000n };
+/**
+ * Tier A reads (balances, supply) go through this forwarder, injected by a code override at a per-run address: the
+ * actor calls it with target (20 bytes) ++ calldata, it STATICCALLs the target with all its gas and returns or reverts
+ * with the target's bytes. A read sent straight to the token is a transaction of the actor in which the token can
+ * write (balanceOf need not be view) and that no wallet ever sends; through a static frame a read writes nothing.
+ * Hand-assembled; STATICCALL is its only call and it never writes (test/xray/static-reads.test.ts walks the opcodes).
+ */
+export const READ_FORWARDER = '0x' + [
+  '6014', '36', '03', // len = calldatasize - 20
+  '80', '6014', '6000', '37', // calldatacopy(0, 20, len)
+  '6000', '6000', '82', '6000', // retSize 0, retOffset 0, argsSize len, argsOffset 0
+  '6000', '35', '6060', '1c', '5a', 'fa', // staticcall(gas, calldata[0:20], 0, len, 0, 0)
+  '3d', '6000', '6000', '3e', // returndatacopy(0, 0, returndatasize)
+  '3d', '90', '6000', '90', '6028', '57', 'fd', // success ? jump : revert(0, returndatasize)
+  '5b', 'f3', // return(0, returndatasize)
+].join('');
+/** The forwarder's code at F: the runtime, then F itself as data after RETURN, so its code hash differs on every run. */
+export const readerCode = (F: string) => READ_FORWARDER + F.slice(2).toLowerCase();
+const GAS: any ={ read: 300_000n, bool: 400_000n, call: 3_000_000n, quote: 8_000_000n };
 export function stepGas(s: any) { return s.id === 'wrap' ? 150_000n : GAS[s.kind]; }
 
-/** Tier A: one eth_simulateV1 request. validation=true; every call carries gas and a fee (never fee-less). */
-export function prepareA(ctx: any, known: any, id: any = 1) {
-  const steps = planSteps(ctx, known, 'A');
+/**
+ * Gas of a call in the confirmation round: what the first run measured it to use, with the headroom a wallet adds
+ * (3/2 + 50,000, never above the first run's gas). The first run's fixed gas is the probe's choice, not a user's.
+ */
+export function confirmGas(used: bigint | null, first: bigint) { if (used === null) return first; const g = (used * 3n) / 2n + 50_000n; return g < first ? g : first; }
+
+/**
+ * Tier A: one eth_simulateV1 request. validation=true; every call carries gas and a fee (never fee-less).
+ * `confirm` (gas used per step id, from the finished run): the confirmation round, planSteps(alt) at measured gas.
+ */
+export function prepareA(ctx: any, known: any, id: any = 1, confirm?: Record<string, bigint | null>) {
+  if (!ctx.F) throw new Error('prepareA: the read forwarder F comes from the caller');
+  const steps = planSteps(ctx, known, 'A', !!confirm);
   const blocks: any[] = [];
   for (const s of steps) {
     let b = blocks.find((x: any) => x.k === s.blk);
     if (!b) { b = { k: s.blk, calls: [] }; blocks.push(b); }
-    const c: any = { from: ctx.X, to: s.to, data: s.data, gas: hex(ctx.gas === 'l1gas' ? l1Gas(ctx.gasLimit, steps.length) : stepGas(s)), maxFeePerGas: hex(ctx.fee.maxFee), maxPriorityFeePerGas: hex(ctx.fee.prio) };
+    const g0 = ctx.gas === 'l1gas' ? l1Gas(ctx.gasLimit, steps.length) : stepGas(s);
+    const rd = s.kind === 'read';
+    const c: any = { from: ctx.X, to: rd ? ctx.F : s.to, data: rd ? s.to.toLowerCase() + s.data.slice(2) : s.data, gas: hex(confirm ? confirmGas(confirm[s.id] ?? null, g0) : g0), maxFeePerGas: hex(ctx.fee.maxFee), maxPriorityFeePerGas: hex(ctx.fee.prio) };
     if (s.value) c.value = hex(s.value);
     b.calls.push(c);
   }
@@ -201,7 +244,7 @@ export function prepareA(ctx: any, known: any, id: any = 1) {
     // at N=100); on Nitro the L1 poster gas (L1 cost / base fee) then exceeds any call gas (-38013). The later sell
     // runs at the pinned block's real base fee (deep-xray-tiers 6191343; measured live/nitro-later.mjs, 42161 and 4663).
     if (bo?.number) o.blockOverrides = { ...bo, baseFeePerGas: hex(ctx.block.baseFee) };
-    if (i === 0) o.stateOverrides = { [ctx.X]: { balance: hex(ctx.xBalance) } };
+    if (i === 0) o.stateOverrides = { [ctx.X]: { balance: hex(ctx.xBalance) }, [ctx.F]: { code: readerCode(ctx.F) } };
     return o;
   });
   return { steps, req: { jsonrpc: '2.0', id, method: 'eth_simulateV1', params: [{ blockStateCalls: out, validation: true, traceTransfers: false }, hex(ctx.block.number)] } };
@@ -310,7 +353,7 @@ export function advance(ctx: any, known: any, m: any, tier: any) {
     // Sized from what this buy delivered (the XRayProbe actor is fresh; Multicall3 at C may already hold the token).
     const held0 = u256(m['buyA:x']), held = u256(m['buyB:x']);
     if (held0 === null || held === null) return { known: k, done: true, why: 'balance after buy not measured' };
-    k.sellAmt = held > held0 ? ((held - held0) * ctx.sellFracBps) / BPS : 0n;
+    k.sellAmt = held > held0 ? onGrid(((held - held0) * ctx.sellFracBps) / BPS) : 0n;
     return { known: k, done: k.sellAmt === 0n, why: k.sellAmt === 0n ? 'nothing to sell' : undefined };
   }
   if (!k.routeSell) {
@@ -325,7 +368,7 @@ export function advance(ctx: any, known: any, m: any, tier: any) {
   if (k.left === undefined) {
     const left = u256(m['sellB:x']);
     if (left === null) return { known: k, done: true, why: m.sell?.ok ? 'balance after sell not measured' : 'sell reverted' };
-    k.left = left; k.tAmt = (left * ctx.transferFracBps) / BPS; k.pAmt = (left * ctx.poolFracBps) / BPS;
+    k.left = left; k.tAmt = onGrid((left * ctx.transferFracBps) / BPS); k.pAmt = onGrid((left * ctx.poolFracBps) / BPS);
     return { known: k, done: false };
   }
   if (k.rem === undefined) {
@@ -418,7 +461,36 @@ export function toResult(ctx: any, known: any, m: any, tier: any) {
     const ql = quoteOf(m.quoteLater); r.quoteLater = { ok: !!(ql && ql.canExecute) };
     if (ql) { r.sellLaterQuotedNet = ql.netOut; r.sellLaterSafetyBuffer = ql.safetyBuffer; }
   }
+  // Continuity (A, C): the actor's balance and the token's supply move only inside the probe's own moves. The reads that
+  // exist are walked in plan order; two consecutive reads that are not one move's before and after are a gap (an approval,
+  // a quote, the blocks to the later sale) and must not differ. measure() decides what a difference means.
+  r.actorGaps = gaps(m, CONT.x);
+  r.supplyGaps = gaps(m, CONT.t);
+  r.supplyMinted = {};
+  for (const [a, b, name] of CONT.t.moves) {
+    if (!(a in m) || !(b in m)) continue;
+    const s0 = u256(m[a]), s1 = u256(m[b]);
+    r.supplyMinted[name] = s0 === null || s1 === null ? null : s1 > s0 ? s1 - s0 : 0n;
+  }
   return r;
+}
+
+/** The reads of each chain in plan order and the [before, after, move] pairs that bracket a move. */
+const MOVES = ['buy', 'sell', 'transfer', 'poolTransfer', 'sellLater'] as const;
+const CONT = {
+  x: { order: ['buyA:x', 'buyB:x', 'sellA:x', 'sellB:x', 'tr:x0', 'tr:x1', 'pt:x0', 'pt:x1', 'rem', 'lateA:x', 'lateB:x'],
+    moves: [['buyA:x', 'buyB:x'], ['sellA:x', 'sellB:x'], ['tr:x0', 'tr:x1'], ['pt:x0', 'pt:x1'], ['lateA:x', 'lateB:x']].map(([a, b], i) => [a, b, MOVES[i]]) },
+  t: { order: ['buyA:t', 'buyB:t', 'sellA:t', 'sellB:t', 'tr:t0', 'tr:t1', 'pt:t0', 'pt:t1', 'lateA:t', 'lateB:t'],
+    moves: [['buyA:t', 'buyB:t'], ['sellA:t', 'sellB:t'], ['tr:t0', 'tr:t1'], ['pt:t0', 'pt:t1'], ['lateA:t', 'lateB:t']].map(([a, b], i) => [a, b, MOVES[i]]) },
+};
+function gaps(m: any, c: { order: string[]; moves: string[][] }) {
+  const ids = c.order.filter((id) => id in m);
+  const out: { what: string; before: bigint | null; after: bigint | null }[] = [];
+  for (let i = 1; i < ids.length; i++) {
+    if (c.moves.some(([a, b]) => a === ids[i - 1] && b === ids[i])) continue;
+    out.push({ what: `${ids[i - 1]} -> ${ids[i]}`, before: u256(m[ids[i - 1]]), after: u256(m[ids[i]]) });
+  }
+  return out;
 }
 
 /** What a tier cannot measure, by construction (reported next to every result). */
@@ -429,11 +501,18 @@ export const TIER_LIMITS = {
     'one later sell, at one point N blocks on (block B+4+N, about N block times later; N in conditions.blocksLater, XrayInput.N, default 100): a tax or limit that turns on by block or time after it, or only in between, is not measured',
     'transfer to the pair: a fee paid to another wallet that donates tokens back into the pair in the same transfer (no swap) offsets the pair balance; no balance read separates it, so that fee is understated',
     'later sell of a fee-on-transfer token: the Router prices it on pair balance minus reserve, so it also takes what the transfer to the pair left in the pair; the seller gets more than the quote and the later sell is NOT_MEASURED (over-credit); that excess is not modelled',
-    'buy of a fee-on-transfer token: the Router moves it twice (pool to router, router to buyer), each taxed, but the buy tax is read as one move (D = (1 - t) * net), so it is over-stated (conservative), not measured as two'],
-  B: ['tx.origin has code (the injected probe)', 'transfer to the pair: the token contract balance is not read, so its tax is not measured',
+    'buy of a fee-on-transfer token: the Router moves it twice (pool to router, router to buyer), each taxed, but the buy tax is read as one move (D = (1 - t) * net), so it is over-stated (conservative), not measured as two',
+    'amounts: the sale and transfer fractions are drawn per run, and every amount is floored to a multiple of GRID (10,000 base units), where a token-side tax reads exactly; a buy that delivers less than one step is not measured, the later sale sells the whole remainder (off the grid), and the anchor-side reading goes through the pair price, so near maxTaxBps it can read 1 bps high (errs toward condemning)',
+    'continuity: the actor balance and totalSupply() are read around every move and must not change between moves (an approval, a quote, the blocks before the later sale); a fall of the actor balance is a tax floor, any other change, or supply minted inside a move, is NOT_MEASURED. A balance that grows with time alone (a rebasing or interest-bearing token) therefore reads NOT_MEASURED at the later sale, and a token that misreports totalSupply() is not seen minting',
+    'reads: every balance and totalSupply() read is a STATICCALL by a forwarder injected at a per-run address with a per-run code hash, never a transaction of the actor; a token that tells the forwarder by inspecting its code, or a static frame, can still answer it a different balance (as at tier B, whose injected probe also reads by STATICCALL)',
+    'the actor has no history before the run (unless XrayInput.X is given, e.g. the user\'s own address): a tax keyed to an account\'s past approvals, sales, recipients or age is measured only for that history; the free choices of the probe (approval amount and block, call gas) are varied in a confirmation round, and a token that answers them differently is NOT_MEASURED'],
+  B: ['tx.origin has code (the injected probe)', 'continuity: the injected probe reads no balance or supply between its moves, so a fee taken on approval or supply minted to the pair is not measured', 'amounts: the fractions are drawn per run but the injected probe sizes them on-chain, off the grid: a tax the token rounds up can read 1 bps high (errs toward condemning)', 'transfer to the pair: the token contract balance is not read, so its tax is not measured',
     'the quote safety buffer is not read: a tax is MEASURED only when it plus the protocol maximum (10 bps) is below maxTaxBps', 'no later sell (one block)', 'block number/time = pinned block B, not B+1',
     'buy of a fee-on-transfer token: the Router moves it twice (pool to router, router to buyer), each taxed, but the buy tax is read as one move (D = (1 - t) * net), so it is over-stated (conservative), not measured as two'],
   C: ['no direct sale to the pair: a Router sale that fails is not retried as a transfer to the pair and pair.swap, so it is CONDEMN with the direct sale not measured, even when only our route fails',
+    'amounts: the sale and transfer fractions are drawn per run, and every amount is floored to a multiple of GRID (10,000 base units), where a token-side tax reads exactly; a buy that delivers less than one step is not measured, the later sale sells the whole remainder (off the grid), and the anchor-side reading goes through the pair price, so near maxTaxBps it can read 1 bps high (errs toward condemning)',
+    'continuity: the actor balance and totalSupply() are read around every move and must not change between moves; a fall of the actor balance is a tax floor, any other change, or supply minted inside a move, is NOT_MEASURED; a token that misreports totalSupply() is not seen minting',
+    'reads: balances and totalSupply() are read by CALL from Multicall3 (no code override at tier C), so a read is a call the token can write in: a token that marks an account on a read and exempts it later is not measured',
     'tx.origin = the funding address (has code if it is WETH)', 'msg.sender and recipient = Multicall3 (has code)', 'no later sell (one block)', 'no per-step gas (aggregate3Value returns none)', 'block number/time = pinned block B',
     'transfer to the pair: a fee paid to another wallet that donates tokens back into the pair in the same transfer (no swap) offsets the pair balance; no balance read separates it, so that fee is understated',
     'buy of a fee-on-transfer token: the Router moves it twice (pool to router, router to buyer), each taxed, but the buy tax is read as one move (D = (1 - t) * net), so it is over-stated (conservative), not measured as two'],

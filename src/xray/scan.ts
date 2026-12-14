@@ -36,6 +36,21 @@ export function* runTier(tier: 'A' | 'C', ctx: any, log: any[] = []): Gen<any> {
     if (!consistent(prev, m)) return { status: 'NOT_MEASURED', why: 'round ' + rounds + ' differs from round ' + (rounds - 1), rounds };
     const a = advance(ctx, known, m, tier);
     known = a.known; prev = m;
+    if (a.done && tier === 'A') {
+      // Confirmation round: the same amounts with the probe's free choices changed (approval amount and block, gas at
+      // what each call used). A token that answers the probe's choices rather than the trade diverges: not measured.
+      const used: Record<string, bigint | null> = {};
+      for (const s of steps) used[s.id] = m[s.id]?.gas ?? null;
+      const cf = prepareA(ctx, known, 1, used);
+      const r2 = yield* ask(cf.req);
+      rounds++;
+      const c2: any = classifyToken(r2);
+      log.push({ tier, round: rounds, steps: cf.steps.length, cls: c2.cls, code: c2.code ?? null, confirm: true });
+      if (c2.cls !== 'ok') return { status: 'NOT_MEASURED', code: c2.code, why: c2.why, rounds, resp: J(r2 ?? null).slice(0, 300) };
+      const m2 = decodeA(cf.steps, r2);
+      if (!m2) return { status: 'NOT_MEASURED', why: 'confirmation round: undecodable answer', rounds, resp: J(r2).slice(0, 300) };
+      if (!consistent(m, m2) || !consistent(m2, m)) return { status: 'NOT_MEASURED', why: 'confirmation round differs: the token answered the probe\'s free choices (approval, gas), not the trade', rounds };
+    }
     if (a.done) return { status: 'RAN', why: a.why, rounds, result: toResult(ctx, known, m, tier), blocks: m._blocks,
       known: { sellAmt: known.sellAmt, left: known.left, tAmt: known.tAmt, pAmt: known.pAmt, rem: known.rem, poolTransferTo: known.poolTransferTo } };
     if (rounds > 10) return { status: 'NOT_MEASURED', why: 'round cap', rounds };

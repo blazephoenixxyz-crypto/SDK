@@ -14,7 +14,7 @@ import { LADDER } from '../../src/xray/tiers.js';
 import { fakeNode, drive, fakeBlk, isProbe, rungOf, TOKEN, type FakeOpts } from './fake.js';
 import type { Rpc } from '../../src/xray/step.js';
 
-const IDS = { X: '0x' + '11'.repeat(20), Y: '0x' + '22'.repeat(20) };
+const IDS = { X: '0x' + '11'.repeat(20), Y: '0x' + '22'.repeat(20), F: '0x' + 'f5'.repeat(20) };
 const E = (code: number, message = 'x') => ({ jsonrpc: '2.0', id: 1, error: { code, message } });
 const NO_A = { 'A:d4': E(-32601, 'no'), 'A:d2': E(-32601, 'no') };
 const AT: Record<string, FakeOpts> = { 'A:d4': {}, 'A:d2': { probe: { 'A:d4': E(-32602, 'no') } }, B: { probe: NO_A }, C: { probe: { ...NO_A, B: E(-32602, 'no') } } };

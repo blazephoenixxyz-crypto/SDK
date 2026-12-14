@@ -51,12 +51,12 @@ test('selectTier walks the ladder only on down; unavailable stops; none left is 
 const H = (k: number) => ({ number: '0x' + (100 + k).toString(16), hash: '0x' + String(k + 1).repeat(64).slice(0, 64), timestamp: '0x' + (1000 + 2 * k).toString(16),
   baseFeePerGas: '0x64', mixHash: '0x' + 'ab'.repeat(32), miner: '0x' + '11'.repeat(20), gasLimit: '0x1c9c380' });
 export const BLK = { number: 100, hash: H(0).hash, timestamp: 1000n, baseFee: 100n, headers: [0, 1, 2, 3, 4, 5].map(H), gasPrice: 50n };
-const IDS = { X: '0x' + '22'.repeat(20), Y: '0x' + '33'.repeat(20) };
+const IDS = { X: '0x' + '22'.repeat(20), Y: '0x' + '33'.repeat(20), F: '0x' + 'f5'.repeat(20) };
 const TOKEN = '0x' + '44'.repeat(20);
 
 test('ctx: fee covers the base fee of the pinned block, later clock from 5 real blocks, no random actors', () => {
   const f = feeFor(BLK);
-  assert.ok(f.gasPrice >= f.maxFee && f.maxFee >= 2n * 100n);
+  assert.ok(f.gasPrice > 100n && f.gasPrice < f.maxFee && f.maxFee >= 2n * 100n);
   assert.equal(laterClock(BLK.headers, 100).laterTime, 1008n + 200n);
   assert.throws(() => makeCtx(8453, TOKEN, BLK, { buyIn: 10n ** 15n, N: 100, mode: 'd4' }, undefined as any), /X and Y come from the caller/);
 });
@@ -93,4 +93,21 @@ test('TIER_LIMITS: tier A declares the fixed gas of a sale (stepGas parity); tie
     assert.equal((TIER_LIMITS[t] as string[]).filter((l) => /no direct sale to the pair/.test(l)).length, 1, t);
   }
   assert.ok(!(TIER_LIMITS.B as string[]).some((l) => /no direct sale to the pair/.test(l)), 'B is not given the A/C line');
+});
+
+// CodeRabbit PR 47 tiers.ts:246: -32602 is an invalid-params refusal (the Tier A probe now carries a code override),
+// never an executed revert, even when the node adds `data` (null or bytes). It steps down; code 3 and other codes
+// with data still stop the ladder as a revert. Red on 0cc066e (-32602 with data was 'reverted').
+// Mutant M3, tiers.ts classifyProbe: drop `pe.code !== INVALID_PARAMS` -> the -32602 lines go red.
+test('classifyProbe: -32602 with data is a refused parameter (down), not a revert; code 3 / -32000 with data still revert', () => {
+  for (const tier of ['A', 'B', 'C']) {
+    for (const data of [null, '0x', '0x08c379a0']) {
+      assert.equal(classifyProbe(tier, { error: { code: -32602, message: 'invalid argument 0: code override', data } }).cls, 'down', `${tier} ${data}`);
+    }
+    assert.equal(classifyProbe(tier, rpcErr(-32602)).cls, 'down', `${tier} no data`);
+    assert.equal(classifyProbe(tier, { error: { code: 3, message: 'execution reverted', data: '0x' } }).cls, 'reverted', `${tier} code 3`);
+    assert.equal(classifyProbe(tier, { error: { code: -32000, message: 'execution reverted', data: '0x' } }).cls, 'reverted', `${tier} -32000 data`);
+  }
+  const refused = { error: { code: -32602, message: 'invalid argument 0: code override', data: null } };
+  assert.deepEqual(selectTier({ 'A:d4': refused }), { rung: LADDER[1], status: 'ask' });
 });
