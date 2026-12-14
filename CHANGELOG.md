@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `redactSecrets`, and every `BlazeError` message through the remembered RPC URLs: a Basic credential of a configured RPC URL is taken out in every byte sequence a client may send for `user:password`: percent-decoded, as written and percent-encoded, each in UTF-8 and in latin-1 (one byte per character, as `btoa` and HTTP clients encode it), in base64 and base64url, padded or not, in every spelling the other pieces are taken out in. A base64 run that reads as a configured user followed by `:` is taken out whatever the password. The value of any header whose name ends in `authorization`, in any letter case (`Proxy-Authorization` included; one token or an auth-param list such as Digest), becomes `[redacted]` with the header name and scheme kept, whatever URL it came from; so does a token after the word `basic` that reads as base64 of bytes holding `:`. A `Basic realm=` challenge and the words `basic auth` are kept. An Authorization value and a Basic token are taken out even when no RPC URL is remembered. Pinned by 17 new vectors shared with the MCP server and the Hermes plugin (66 cases, 54 redact and 12 seal) and by checks on the `BlazeError` path.
+
 ## 1.10.0 — lookalike confusables table; simulate reads the allowance; usdValue price impact
 
 ### simulate reads the allowance; the 0.1% floor names what it leaves out
