@@ -8,7 +8,9 @@ import assert from 'node:assert/strict';
 import { runXray } from '../../src/xray/index.js';
 import { fakeNode, TOKEN } from './fake.js';
 
-const IN = { chainId: 8453, token: TOKEN, amountIn: 10n ** 15n, maxTaxBps: 500 };
+// A pinned salt: this fake prices linearly and rounds down, so its anchor-side reading 1 bps under the cap depends on the
+// drawn amount (TIER_LIMITS.A, amounts); fractions.test.ts covers every drawn fraction on the token side.
+const IN = { chainId: 8453, token: TOKEN, amountIn: 10n ** 15n, maxTaxBps: 500, salt: '0x' + '02'.padStart(64, '0') };
 const down = { error: { code: -32601, message: 'the method eth_simulateV1 does not exist/is not available' } };
 const refused = { error: { code: -32602, message: 'state override refused' } };
 const RUNGS: Record<string, any> = { 'A:d4': {}, B: { 'A:d4': down, 'A:d2': down }, C: { 'A:d4': down, 'A:d2': down, B: refused } };

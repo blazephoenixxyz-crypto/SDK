@@ -24,7 +24,9 @@ const BPS = 10_000n, FEE = 28n; // Router 1.0.0 PROTOCOL_FEE_BPS, taken on the s
  *  0x2a779f9Be49aac57495A8B6467Cc325a8a47Eb9f, BlazePhoenixRouter.sol:410-422): fee = floor(min(x, gross) * 28 / 1e4), the
  *  part above the quoted gross is fee-exempt surplus. */
 const routerNet = (x: bigint, gross: bigint) => x - ((x < gross ? x : gross) * FEE) / BPS;
-const taxed = (o: FakeOpts, v: bigint) => v - (v * (o.taxBps ?? 0n)) / BPS;
+/** The tax a token takes on v, rounded down (default) or up (`taxRound: 'ceil'`). */
+const taxOf = (o: FakeOpts, v: bigint) => { const n = v * (o.taxBps ?? 0n); return o.taxRound === 'ceil' ? (n + BPS - 1n) / BPS : n / BPS; };
+const taxed = (o: FakeOpts, v: bigint) => v - taxOf(o, v);
 /** What the deployed Quoter 1.0.0 publishes for a gross output (Sourcify exact match, Base
  *  0x4cEF0615614B212895F45Aa1D4833B16666E18d3, BlazePhoenixQuoter.sol:163-165, :184-185): the protocol fee rounded DOWN
  *  comes off first, then the safety buffer (sBps of the after-fee amount, rounded down). bp-dex HEAD rounds both up; the
@@ -68,6 +70,8 @@ export type FakeOpts = {
   noRoute?: boolean; noSellRoute?: boolean; nitroLater?: boolean; buyRevert?: boolean; sellRevert?: boolean; tokenCode?: string; mc3Code?: string; chainId?: number;
   /** Fee-on-transfer tax of TOKEN in bps, on every token move (pool -> buyer, seller -> pool, wallet transfers). */
   taxBps?: bigint;
+  /** How the token rounds its tax: down (default) or up. */
+  taxRound?: 'floor' | 'ceil';
   /** V4-verif: sell-only tax (transfers TO the pool) paid to `holder` (default TOKEN itself); before crediting, when the
    *  holder holds >= cap it sells `cap` into the same pool (swapback, uniswap-v2 template). `start` seeds the holder. */
   swapback?: { taxBps: bigint; cap: bigint; start: bigint; holder?: string };
@@ -86,7 +90,7 @@ export type FakeOpts = {
   gate?: (c: GateCall) => boolean;
 };
 export type GateCall = { from: string; fn: string; args: any[]; gas: bigint | null; maxFee: bigint | null; prio: bigint | null; gasPrice: bigint | null;
-  blk: number; baseFee: bigint; h: { approves: { spender: string; amount: bigint; blk: number }[]; reads: number[]; recipients: string[]; sells: number } };
+  blk: number; baseFee: bigint; bal: bigint; h: { approves: { spender: string; amount: bigint; blk: number }[]; reads: number[]; recipients: string[]; sells: number } };
 export type CallMeta = { gas: bigint | null; maxFee: bigint | null; prio: bigint | null; gasPrice: bigint | null; blk: number; baseFee: bigint };
 const NOMETA: CallMeta = { gas: null, maxFee: null, prio: null, gasPrice: null, blk: 0, baseFee: 0n };
 function exec(st: any, o0: FakeOpts, weth: string, actor: string, to: string, data: string, value: bigint, meta: CallMeta = NOMETA) {
@@ -98,7 +102,7 @@ function exec(st: any, o0: FakeOpts, weth: string, actor: string, to: string, da
     const h = (hs[lc(actor)] ??= { approves: [], reads: [], recipients: [], sells: 0 });
     if (f0) {
       const fn = f0.functionName;
-      if (!o0.gate({ from: actor, fn, args: [...f0.args ?? []], ...meta, h: structuredClone(h) })) o = { ...o0, taxBps: 0n };
+      if (!o0.gate({ from: actor, fn, args: [...f0.args ?? []], ...meta, bal: st[lc(TOKEN)]?.[lc(actor)] ?? 0n, h: structuredClone(h) })) o = { ...o0, taxBps: 0n };
       // The token records what it can see: approvals of TOKEN, reads of TOKEN as a transaction, recipients, sales.
       if (lc(to) === lc(TOKEN) && fn === 'approve') h.approves.push({ spender: lc(f0.args[0]), amount: f0.args[1], blk: meta.blk });
       if (lc(to) === lc(TOKEN) && fn === 'balanceOf') h.reads.push(meta.blk);

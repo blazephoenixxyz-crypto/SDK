@@ -11,10 +11,14 @@ import assert from 'node:assert/strict';
 import { runXray } from '../../src/xray/index.js';
 import { measure, instrumentVerdict } from '../../src/xray/measure.js';
 import { fakeNode, TOKEN } from './fake.js';
+import { fractions } from '../../src/xray/ctx.js';
+import { GRID } from '../../src/xray/tiers.js';
 
 const BPS = 10_000n;
 const RT = 10n ** 21n, RW = 10n ** 18n, BUY_IN = 10n ** 15n; // the fake's curve reserves (token, WETH) and the buy size
-const IN = { chainId: 8453, token: TOKEN, amountIn: BUY_IN, maxTaxBps: 500 };
+// A pinned salt: the oracle below sizes the sale and transfers with the same drawn fractions and grid as the probe.
+const IN = { chainId: 8453, token: TOKEN, amountIn: BUY_IN, maxTaxBps: 500, salt: '0x' + '02'.padStart(64, '0') };
+const FR = fractions(IN.salt), grid = (v: bigint) => (v / GRID) * GRID;
 const down = { error: { code: -32601, message: 'the method eth_simulateV1 does not exist/is not available' } };
 const refused = { error: { code: -32602, message: 'state override refused' } };
 const RUNGS: Record<string, any> = { 'A:d4': {}, C: { 'A:d4': down, 'A:d2': down, B: refused } };
@@ -31,11 +35,11 @@ function oracle(t: bigint, laterSale: boolean) {
   let rt = RT, rw = RW;
   const P = getAmountOut(BUY_IN, rw, rt), D = afterFee(taxed(P, t), P), Qb = quoted(P, 0n); rt -= P; rw += BUY_IN;
   const net = P - (P * 28n) / BPS, buyTax = up(BPS * (net - D), net), buyEcon = loss(D, Qb);
-  const S = (D * 5_000n) / BPS, got = taxed(S, t), out = getAmountOut(got, rt, rw), gS = getAmountOut(S, rt, rw);
+  const S = grid((D * FR.sellFracBps) / BPS), got = taxed(S, t), out = getAmountOut(got, rt, rw), gS = getAmountOut(S, rt, rw);
   const sellOut = afterFee(out, gS), Qs = quoted(gS, 0n);
   rt += got; rw -= out;
   const swap = loss(got, S), sellEcon = loss(sellOut, Qs);
-  const left = D - S, tA = (left * 1_000n) / BPS, pA = (left * 1_000n) / BPS, rem = left - tA - pA;
+  const left = D - S, tA = grid((left * FR.transferFracBps) / BPS), pA = grid((left * FR.poolFracBps) / BPS), rem = left - tA - pA;
   const o: Record<string, bigint | null> = { buyTaxBps: max(buyTax, buyEcon), buyEconBps: buyEcon, sellTaxSwapBps: max(swap, sellEcon), sellEconBps: sellEcon,
     sellOut, transferTaxBps: loss(taxed(tA, t), tA), sellTaxBps: loss(taxed(pA, t), pA), quoteBufferBps: 0n,
     sellLaterTaxSwapBps: null, sellLaterEconBps: null, sellLaterOut: null };

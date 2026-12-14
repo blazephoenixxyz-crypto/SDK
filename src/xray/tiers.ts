@@ -12,6 +12,13 @@ import { meet, type Verdict } from './lattice.js';
 export const TIER_ORDER = ['A', 'B', 'C']; // most faithful first
 export const KIND_V4 = 4;
 const BPS = 10_000n;
+/**
+ * Every amount the probe chooses (the sale, the wallet transfer, the transfer to the pair) is floored to a multiple of
+ * GRID base units: then amount * t / 10,000 is a whole number for every whole-bps tax t, so the tax a token takes,
+ * rounded up or down, reads back as exactly t (measure.ts lossBps) and the verdict does not depend on the drawn fraction.
+ */
+export const GRID = 10_000n;
+const onGrid = (v: bigint) => (v / GRID) * GRID;
 const UM: any = { BAL_X: 1n, POOL_BUY: 2n, POOL_SELL: 4n, BAL_Y: 8n, SELF: 16n, WETH: 32n }; // XRayProbe.sol:127-132
 const hex = (n: any) => '0x' + BigInt(n).toString(16);
 const lc = (a: any) => String(a).toLowerCase();
@@ -323,7 +330,7 @@ export function advance(ctx: any, known: any, m: any, tier: any) {
     // Sized from what this buy delivered (the XRayProbe actor is fresh; Multicall3 at C may already hold the token).
     const held0 = u256(m['buyA:x']), held = u256(m['buyB:x']);
     if (held0 === null || held === null) return { known: k, done: true, why: 'balance after buy not measured' };
-    k.sellAmt = held > held0 ? ((held - held0) * ctx.sellFracBps) / BPS : 0n;
+    k.sellAmt = held > held0 ? onGrid(((held - held0) * ctx.sellFracBps) / BPS) : 0n;
     return { known: k, done: k.sellAmt === 0n, why: k.sellAmt === 0n ? 'nothing to sell' : undefined };
   }
   if (!k.routeSell) {
@@ -338,7 +345,7 @@ export function advance(ctx: any, known: any, m: any, tier: any) {
   if (k.left === undefined) {
     const left = u256(m['sellB:x']);
     if (left === null) return { known: k, done: true, why: m.sell?.ok ? 'balance after sell not measured' : 'sell reverted' };
-    k.left = left; k.tAmt = (left * ctx.transferFracBps) / BPS; k.pAmt = (left * ctx.poolFracBps) / BPS;
+    k.left = left; k.tAmt = onGrid((left * ctx.transferFracBps) / BPS); k.pAmt = onGrid((left * ctx.poolFracBps) / BPS);
     return { known: k, done: false };
   }
   if (k.rem === undefined) {
@@ -443,11 +450,13 @@ export const TIER_LIMITS = {
     'transfer to the pair: a fee paid to another wallet that donates tokens back into the pair in the same transfer (no swap) offsets the pair balance; no balance read separates it, so that fee is understated',
     'later sell of a fee-on-transfer token: the Router prices it on pair balance minus reserve, so it also takes what the transfer to the pair left in the pair; the seller gets more than the quote and the later sell is NOT_MEASURED (over-credit); that excess is not modelled',
     'buy of a fee-on-transfer token: the Router moves it twice (pool to router, router to buyer), each taxed, but the buy tax is read as one move (D = (1 - t) * net), so it is over-stated (conservative), not measured as two',
+    'amounts: the sale and transfer fractions are drawn per run, and every amount is floored to a multiple of GRID (10,000 base units), where a token-side tax reads exactly; a buy that delivers less than one step is not measured, the later sale sells the whole remainder (off the grid), and the anchor-side reading goes through the pair price, so near maxTaxBps it can read 1 bps high (errs toward condemning)',
     'the actor has no history before the run (unless XrayInput.X is given, e.g. the user\'s own address): a tax keyed to an account\'s past approvals, sales, recipients or age is measured only for that history; the free choices of the probe (approval amount and block, call gas) are varied in a confirmation round, and a token that answers them differently is NOT_MEASURED'],
-  B: ['tx.origin has code (the injected probe)', 'transfer to the pair: the token contract balance is not read, so its tax is not measured',
+  B: ['tx.origin has code (the injected probe)', 'amounts: the fractions are drawn per run but the injected probe sizes them on-chain, off the grid: a tax the token rounds up can read 1 bps high (errs toward condemning)', 'transfer to the pair: the token contract balance is not read, so its tax is not measured',
     'the quote safety buffer is not read: a tax is MEASURED only when it plus the protocol maximum (10 bps) is below maxTaxBps', 'no later sell (one block)', 'block number/time = pinned block B, not B+1',
     'buy of a fee-on-transfer token: the Router moves it twice (pool to router, router to buyer), each taxed, but the buy tax is read as one move (D = (1 - t) * net), so it is over-stated (conservative), not measured as two'],
   C: ['no direct sale to the pair: a Router sale that fails is not retried as a transfer to the pair and pair.swap, so it is CONDEMN with the direct sale not measured, even when only our route fails',
+    'amounts: the sale and transfer fractions are drawn per run, and every amount is floored to a multiple of GRID (10,000 base units), where a token-side tax reads exactly; a buy that delivers less than one step is not measured, the later sale sells the whole remainder (off the grid), and the anchor-side reading goes through the pair price, so near maxTaxBps it can read 1 bps high (errs toward condemning)',
     'tx.origin = the funding address (has code if it is WETH)', 'msg.sender and recipient = Multicall3 (has code)', 'no later sell (one block)', 'no per-step gas (aggregate3Value returns none)', 'block number/time = pinned block B',
     'transfer to the pair: a fee paid to another wallet that donates tokens back into the pair in the same transfer (no swap) offsets the pair balance; no balance read separates it, so that fee is understated',
     'buy of a fee-on-transfer token: the Router moves it twice (pool to router, router to buyer), each taxed, but the buy tax is read as one move (D = (1 - t) * net), so it is over-stated (conservative), not measured as two'],

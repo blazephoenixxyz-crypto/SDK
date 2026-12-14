@@ -60,13 +60,14 @@ test('[5r-a2] runTier A: an answer with a null call is NOT_MEASURED "undecodable
 
 // ---- 5r-a3 (tiers.ts:309): the sale is sized from the tokens this scan bought, not from what the actor already held.
 const ctxS = { sellFracBps: 5_000n };
+const G = 10_000n; // tiers.ts GRID: the probe's amounts are whole grid steps
 const mBuy = (a: any, b: any) => ({ buy: { ok: true, gas: null, ret: '0x' }, ...(a === undefined ? {} : { 'buyA:x': a }), ...(b === undefined ? {} : { 'buyB:x': b }) });
-test('[5r-a3] tier C: Multicall3 held 900, the buy delivered 100 -> sells 50 (half the bought), not 500', () => {
-  const a = advance(ctxS, { routeBuy: {} }, mBuy(u(900n), u(1_000n)), 'C');
-  assert.equal(a.known.sellAmt, 50n); assert.equal(a.done, false);
+test('[5r-a3] tier C: Multicall3 held 900 grid steps, the buy delivered 100 -> sells 50 (half the bought), not 500', () => {
+  const a = advance(ctxS, { routeBuy: {} }, mBuy(u(900n * G), u(1_000n * G)), 'C');
+  assert.equal(a.known.sellAmt, 50n * G); assert.equal(a.done, false);
 });
 test('[5r-a3] tier A fresh actor (held 0 before): the size is unchanged', () => {
-  assert.equal(advance(ctxS, { routeBuy: {} }, mBuy(u(0n), u(1_000n)), 'A').known.sellAmt, 500n);
+  assert.equal(advance(ctxS, { routeBuy: {} }, mBuy(u(0n), u(1_000n * G)), 'A').known.sellAmt, 500n * G);
 });
 test('[5r-a3] a missing pre- or post-buy read never falls back to the total balance', () => {
   for (const [x, y] of [[undefined, u(1_000n)], [bad, u(1_000n)], [u(0n), bad], [u(0n), undefined]] as const) {

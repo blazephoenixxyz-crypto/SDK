@@ -2,7 +2,7 @@
 // runXray is the only function with I/O and only through the injected transport.
 import { getAddress, keccak256, toHex } from 'viem';
 import { startProgram, stepProgram, inputHash, XrayError, type Io, type Rpc, type State, type Step } from './step.js';
-import { pinBlock, makeCtx, XRAY_DEPLOYMENTS, type Blk } from './ctx.js';
+import { pinBlock, makeCtx, fractions, XRAY_DEPLOYMENTS, type Blk } from './ctx.js';
 import { scan, type Gen } from './scan.js';
 import { classifyRpcReply } from './rpc.js';
 import { buildReport, type XrayReport } from './report.js';
@@ -68,7 +68,8 @@ function* xrayProgram(input: XrayInput, io: Io): Gen<XrayReport> {
   const blk = yield* pinBlock(input.chainId, getAddress(input.token));
   io.pin({ number: BigInt(blk.number), hash: blk.hash });
   const ids = { X: actor(input, 'X'), Y: actor(input, 'Y') };
-  const mk = (o: any = {}) => makeCtx(input.chainId, input.token, blk, { buyIn: input.amountIn, N, mode: 'd4', ...o }, ids);
+  const fr = fractions(input.salt);
+  const mk = (o: any = {}) => makeCtx(input.chainId, input.token, blk, { buyIn: input.amountIn, N, mode: 'd4', fr, ...o }, ids);
   const sc0 = blk.code?.token === false
     ? { tier: null, rung: null, status: 'NOT_MEASURED', why: 'token has no code at the pinned block', uncovered: null, limits: [], probes: [] }
     : yield* scan(mk, [], { noC: blk.code?.mc3 === false ? 'Multicall3 codehash differs from the pin: tier C unavailable' : undefined });

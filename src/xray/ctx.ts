@@ -1,7 +1,7 @@
 // Port of deep-xray-tiers@1998a4d core/ctx.mjs (feeFor, laterClock) and live/run.mjs (DEP, pinBlock, makeCtx).
 // Pure: pinBlock is a generator of exact JSON-RPC batches; makeCtx takes the actors X, Y from the caller (no randomness:
 // the default actors come from the salt xrayStart draws once).
-import { getAddress, keccak256 } from 'viem';
+import { getAddress, keccak256, toHex } from 'viem';
 import type { Rpc } from './step.js';
 import { MC3 } from './abi.js';
 const B = (x: any): bigint => BigInt(x);
@@ -68,7 +68,19 @@ export function* pinBlock(chainId: number, token: string): Generator<Rpc[], Blk,
     code: { token: /^0x[0-9a-fA-F]+$/.test(res(codes[2], 'eth_getCode')), mc3: keccak256(res(codes[3], 'eth_getCode')) === MC3_CODEHASH } };
 }
 
-export function makeCtx(chainId: number, token: string, blk: Blk, { buyIn, N, mode, clock = 'measured', gas = 'fixed' }: any, ids: { X: string; Y: string }) {
+/**
+ * The sale and transfer fractions of a run, drawn from its salt (a fixed fraction is a fingerprint: a token can
+ * exempt exactly a public share of the balance). Each is a whole percent in a fixed range, so the set is finite
+ * and every point of it is tested. Amounts are floored to the GRID (tiers.ts), where the tax ratio is exact.
+ */
+export const FRACTION_RANGES = { sellFracBps: [2000n, 8000n], transferFracBps: [500n, 2000n], poolFracBps: [500n, 2000n] } as const;
+export function fractions(salt: string): { sellFracBps: bigint; transferFracBps: bigint; poolFracBps: bigint } {
+  const h = BigInt(keccak256(toHex(`blazephoenix-xray:fractions:${salt}`)));
+  const pick = ([lo, hi]: readonly [bigint, bigint], i: number) => lo + ((h >> BigInt(64 * i)) % ((hi - lo) / 100n + 1n)) * 100n;
+  return { sellFracBps: pick(FRACTION_RANGES.sellFracBps, 0), transferFracBps: pick(FRACTION_RANGES.transferFracBps, 1), poolFracBps: pick(FRACTION_RANGES.poolFracBps, 2) };
+}
+
+export function makeCtx(chainId: number, token: string, blk: Blk, { buyIn, N, mode, clock = 'measured', gas = 'fixed', fr }: any, ids: { X: string; Y: string }) {
   if (!ids?.X || !ids?.Y) throw new Error('makeCtx: X and Y come from the caller');
   const d = XRAY_DEPLOYMENTS[chainId];
   const h = blk.headers;
@@ -79,7 +91,7 @@ export function makeCtx(chainId: number, token: string, blk: Blk, { buyIn, N, mo
     return mode === 'd4' ? { prevRandao: h[k].mixHash, feeRecipient: h[k].miner, time: h[k].timestamp, gasLimit: h[k].gasLimit } : undefined;
   };
   return { chainId, token: getAddress(token), router: d.router, quoter: d.quoter, weth: d.weth, X: getAddress(ids.X), Y: getAddress(ids.Y), funder: d.weth,
-    buyIn: B(buyIn), sellFracBps: 5000n, transferFracBps: 1000n, poolFracBps: 1000n, block: blk, deadline: blk.timestamp + 3600n,
+    buyIn: B(buyIn), sellFracBps: 5000n, transferFracBps: 1000n, poolFracBps: 1000n, ...fr, block: blk, deadline: blk.timestamp + 3600n,
     laterDeadline: (clock === 'node' ? laterTime + 12n * B(N) : laterTime) + 600n, N, dt, laterTime, mode, clock, gas, gasLimit: B(h[0].gasLimit), blockOverrides: bo,
     fee, xBalance: B(buyIn) + 200_000_000n * fee.maxFee };
 }
